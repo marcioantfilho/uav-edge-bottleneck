@@ -57,7 +57,13 @@ PYTHONPATH=src python3 -m sarbench.scenario --config configs/scenario.yaml   # t
 | Jetson Orin Nano Super (8 GB, NVMe, fan) | TensorRT engines, E1-J (latency, energy), E2-J receiver | `scripts/jetson_setup.sh` |
 | Laptop | the "drone" of E2-J: sender and orchestration over SSH | `scripts/laptop_setup.sh` |
 
-On every machine, `$SAR_DATA` points to the data folder, with the raw datasets in `$SAR_DATA/raw/<dataset>`.
+Environment variables used by the configs:
+
+| Variable | Meaning | Machines |
+|---|---|---|
+| `SAR_DATA` | data folder: `raw/<dataset>`, `derived/`, `tiles/`, `sets/` | all |
+| `SAR_RUNS` | training runs (checkpoints, ONNX, `DONE` files) | training server |
+| `SAR_CODE` | third-party checkouts (`D-FINE`, `DEIMv2`) and their weights (`weights/`) | training server |
 
 ## 4. Data
 
@@ -87,6 +93,8 @@ Working copy on the Jetson in `~/sar_data/raw/` (NVMe), downloaded on 2026-12-21
 | VisDrone | `VisDrone2019-DET-train.zip` | Ultralytics GitHub mirror (`ultralytics/assets`, release v0.0.0) of the official zips; no published checksum | 1,549,875,511 B | `86a77eba93137bfc16e4993860de9245b0675c0dba0d3ab98fb458699e256f84` |
 | VisDrone | `VisDrone2019-DET-val.zip` | same | 81,638,851 B | `abeea063037e5d20398837deb11084e652402a34ddf4f207bdf541a6f2a35ef9` |
 | VisDrone | `VisDrone2019-DET-test-dev.zip` | same | 311,251,787 B | `b28a94b06dfd9e36ce77ff8155fb82b9d2c030f198a76105933bd56c6ea6a68d` |
+
+The same sizes and hashes are in `configs/datasets.yaml` (`archives`). `python -m sarbench.data.verify` checks them and every image listed in each `manifest.csv` (whose sha256 per image was written by `prepare`); on the Jetson, on 2026-12-21, the 9 source files and the 13,721 manifest images all matched (1.5 min).
 
 Expected layout under `$SAR_DATA/raw/` (what `configs/datasets.yaml` declares):
 
@@ -278,7 +286,26 @@ The Jetson is not suited to training (tens of times slower than a desktop GPU, 8
 | GPU | 12 GB (RTX 5070; smaller batches for the DETRs) |
 | Time | ~218 GPU-h (tiers A, X, B and X2) |
 | Disk | ~250 GB (raw datasets ~15 GB, tiles, checkpoints) |
-| Software | CUDA ≥ 12, venv with `requirements/train.txt`; versions frozen in `requirements/train.lock` before tier A |
+| Software | NVIDIA driver for Blackwell; PyTorch ≥ 2.7 built for CUDA ≥ 12.8 (the RTX 5070 is `sm_120`, which older builds do not include); venv with `requirements/train.txt`; versions frozen in `requirements/train.lock` before tier A |
+
+Setup of the training server, in order (nothing is trained until the preflight says OK):
+
+```bash
+git clone git@github.com:marcioantfilho/uav-edge-bottleneck.git && cd uav-edge-bottleneck
+python3 -m venv .venv && . .venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements/train.txt
+export SAR_DATA=/data/sar SAR_RUNS=/data/sar_runs SAR_CODE=/data/sar_code PYTHONPATH=src
+git clone https://github.com/Peterande/D-FINE $SAR_CODE/D-FINE          # pin the commit in the decision log
+git clone https://github.com/Intellindust-AI-Lab/DEIMv2 $SAR_CODE/DEIMv2 # pin the commit in the decision log
+# COCO weights: $SAR_CODE/weights/dfine_s_coco.pth and deimv2_dinov3_s_coco.pth (links in each repository's README)
+rsync -a --info=progress2 pedal@<jetson>:sar_data/raw pedal@<jetson>:sar_data/derived $SAR_DATA/   # ~30 GB, same files and splits
+python -m sarbench.data.verify                    # 9 source files + 13,721 images, by sha256
+python -m sarbench.train.preflight                # git, variables, disk, packages, GPU arch + 60 s fp16 burn-in, repos, weights, data
+pip freeze > requirements/train.lock              # then commit it
+```
+
+Copying `derived/` from the Jetson keeps the splits byte-identical to the ones reported in section 4.3, instead of re-running `prepare`. The preflight writes `results/env/train_preflight.json`.
 
 ### 6.2 Budget (estimates, recalibrated during the smoke phase)
 
@@ -377,9 +404,11 @@ Jetson Orin Nano Super Developer Kit, 8 GB, NVMe, fan. State checked on 2026-12-
 | L4T / JetPack | R39.2.2 / 7.2.x, kernel 6.8.12-tegra |
 | CUDA / TensorRT | 13.2 / **11.4.1** |
 | Python | 3.12.3, OpenCV 4.8.0, numpy 1.26.4 |
-| Power modes | 0 = 15W, 1 = 25W, 2 = MAXN_SUPER |
+| Power modes | 0 = 15W, 1 = 25W, 2 = MAXN_SUPER (the board was in 25W on 2026-12-21; `jetson_setup.sh` sets MAXN_SUPER) |
 | Network | Wi-Fi `wlP1p1s0`; wired `enP8p1s0` |
-| Tools | trtexec, tegrastats, iperf3, tc present; user `pedal` with passwordless sudo |
+| Tools | trtexec, tegrastats, iperf3, tc, ethtool present; user `pedal` with passwordless sudo |
+| Kernel traffic control | **no `sch_netem`, no `cls_matchall`** (not built in L4T 6.8.12-tegra); HTB, TBF, u32 and ingress built in; `ifb` and `act_mirred` as modules |
+| Network | Wi-Fi to the lab router (DHCP); the Ethernet port had no cable; root had no authorized key; `arp_ignore = 0` |
 
 - **No DLA** on the Orin Nano: all inference runs on the Ampere GPU (1024 CUDA cores, 32 tensor cores), in FP16 or INT8.
 - **8 GB shared** between CPU and GPU: with transformers and 4000×3000 frames, memory may become the limit before compute. Peak RAM is recorded.
@@ -390,11 +419,14 @@ Jetson Orin Nano Super Developer Kit, 8 GB, NVMe, fan. State checked on 2026-12-
 ### 8.2 Setup
 
 ```bash
-sudo bash scripts/jetson_setup.sh     # records the environment, venv with system packages, cuda-python matching CUDA, MAXN_SUPER + jetson_clocks
-sudo bash scripts/netem.sh check      # ifb / sch_netem / act_mirred modules for E2-J
+sudo git clone https://github.com/marcioantfilho/uav-edge-bottleneck.git /opt/sar-edge-jetson   # or rsync it with its .git
+sudo chown -R pedal: /opt/sar-edge-jetson && cd /opt/sar-edge-jetson
+sudo bash scripts/jetson_setup.sh                       # environment record, venv with system packages, cuda-python, MAXN_SUPER + jetson_clocks
+sudo bash scripts/jetson_link_setup.sh /tmp/laptop.pub  # E2-J: static 192.168.250.2 on the cable, ARP fix, laptop key for root
+sudo bash scripts/link_shaper.sh check                  # ifb / act_mirred / ingress / u32 / htb for E2-J
 ```
 
-The `venv` uses `--system-site-packages` (TensorRT, OpenCV and numpy come from JetPack). torch/torchvision (GPU decoding ablation) and onnxruntime-gpu (Faster R-CNN) are optional, because their wheels depend on the exact JetPack version.
+The link campaign expects the repository at `/opt/sar-edge-jetson` (`configs/link.yaml`) and checks that both sides are on the same commit. The `venv` uses `--system-site-packages` (TensorRT, OpenCV and numpy come from JetPack). torch/torchvision (GPU decoding ablation) and onnxruntime-gpu (Faster R-CNN) are optional, because their wheels depend on the exact JetPack version.
 
 ### 8.3 Measurement
 
@@ -449,13 +481,15 @@ laptop ("drone") ──cable (sar-wired)──┐
 
 - The Orin Nano has one Ethernet port, so everything goes through the lab router.
 - Laptop: profiles `sar-wired` (192.168.250.10/24) and `sar-wifi` (192.168.250.11/24), with no gateway and no IPv6, never active at the same time (`sudo bash scripts/laptop_setup.sh <SSID>`).
-- The campaign reaches the board over SSH as `root` (it runs `netem` and the receiver). During setup, the laptop key goes into the Jetson's `/root/.ssh/authorized_keys`.
-- **Emulation**: `netem.sh apply <Mbit/s>` on the Jetson **ingress** (ingress → ifb0 → netem, 1,000-packet queue), at 2, 5, 10, 20 and 50 Mbit/s; only the drone → edge direction is shaped. If the L4T kernel lacks the modules, the laptop egress is shaped instead, and the side used is recorded.
+- Jetson: profile `sar-edge` (192.168.250.2/24 on `enP8p1s0`, no gateway, no IPv6); its DHCP wired profile is turned off so the cable does not get a second 10.0.0.x address. Its Wi-Fi stays on the lab network for management only.
+- The campaign reaches the board over SSH as `root` (it runs the shaper and the receiver); `jetson_link_setup.sh` installs the laptop key.
+- **ARP flux**: both machines are on the same router twice (cable and Wi-Fi). With Linux defaults any interface answers ARP for any local address, so frames for 192.168.250.2 could enter the Jetson through its Wi-Fi and skip the shaped interface without any error. Both setup scripts set `arp_ignore = 1` and `arp_announce = 2`, and the campaign checks, after every path switch, that the laptop reaches the MAC of `enP8p1s0` and that the board answers to the MAC of the laptop interface in use; a mismatch stops the campaign.
+- **Emulation**: the L4T kernel has no netem, so `link_shaper.sh apply <Mbit/s>` shapes the Jetson **ingress** with HTB (ingress → u32 match-all → ifb0 → HTB class at the rate, 1,000-packet FIFO), with GRO off on `enP8p1s0` while shaping so that packets reach HTB at wire size. Rates 2, 5, 10, 20 and 50 Mbit/s; only the drone → edge direction is shaped. Shaping stays at the edge rather than on the laptop's own egress, so the sender's TCP sees the bottleneck in the network and not in its local queue. The rate reached is measured by iperf3 in every condition (B), so the analysis uses the measured B, not the nominal rate. Tested on the board on 2026-12-21 (apply at 2 and 50 Mbit/s, clear) on the idle cable interface; traffic tests need the cable.
 
 ### 9.2 Execution
 
 - **Payloads** (real frames from the HERIDAL test): the original 4000×3000 JPEG and half resolution at quality 85. The accuracy cost of each payload is measured offline with the same evaluator.
-- **Receivers**: the fastest CNN and the fastest transformer from E1-J.
+- **Receivers**: the C1 pair, YOLO11s and D-FINE-S (size-matched CNN and transformer). If section 5.1's size check breaks that pair, the replacement is recorded in the decision log before E2-J.
 - **Closed loop** (one frame in flight): response = network + queue + processing.
 - **Open loop** at the capture rate 1/D (50 m and 30 m at 10 m/s) and at 1.5/D: does the system keep up with the drone?
 - **Control**: at the start and end of each condition, iperf3 TCP 5×30 s (throughput B), UDP, ping and radio state. If B varies by more than 20%, the runs are discarded and the condition is repeated once.
@@ -464,7 +498,7 @@ laptop ("drone") ──cable (sar-wired)──┐
 ```bash
 python -m sarbench.link.payloads --gt $SAR_DATA/derived/heridal/test.json --images-root <HERIDAL root> \
     --dataset heridal --n 60 --variants native_orig s50_q85 --out payloads/
-PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --check   # tools, SSH, same commit on both sides, netem
+PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --check   # tools, SSH, same commit, shaper, profiles, ARP settings, MAC path
 PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --plan    # 116 runs
 systemd-inhibit env PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --run
 ```
@@ -517,7 +551,7 @@ src/sarbench/
   export/     ONNX, explicit INT8 (ModelOpt) and parameter count
   edge/       TensorRT engines, per-stage benchmark, per-layer-group profile, latency claims, telemetry, board state
   link/       sender (laptop), receiver (Jetson), payloads, campaign
-scripts/      Jetson and laptop setup, netem, link probe
+scripts/      Jetson and laptop setup, Jetson link setup, ingress rate shaper, link probe
 tests/        tests using only the standard library
 ```
 
@@ -540,7 +574,7 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-21 | 2026 literature scenario: tiles at native resolution, thresholds frozen on validation, point-in-box rule, per-group bootstrap | Follow what the literature does today |
 | 2026-12-21 | Full cross-dataset evaluation for one model per family; union row for all | 7 × 4 × 3 runs do not fit before January (section 6.3) |
 | 2026-12-21 | 3 seeds, with a sequential rule up to 5 | 10 seeds would cost more than 400 GPU-h; latency does not depend on the seed |
-| 2026-12-21 | E2-J without radio-simulated distance: cable and lab Wi-Fi as real conditions, throughput varied by netem | Reproducible and independent of the laptop's Wi-Fi driver |
+| 2026-12-21 | E2-J without radio-simulated distance: cable and lab Wi-Fi as real conditions, throughput varied by emulation | Reproducible and independent of the laptop's Wi-Fi driver |
 | 2026-12-21 | SARD obtained from Zenodo 24034563 (the authors' deposit) instead of IEEE DataPort | Same file; DataPort requires an account |
 | 2026-12-21 | VisDrone obtained from the Ultralytics GitHub mirror | Direct download of the official zips; no published checksum, so the sha256 is recorded |
 | 2026-12-21 | SARD: real class names (`stands`, `seated`, `laying_down`, `not_defined`, `Walking`, `Running`); images without XML dropped; `Corr/` left out | The paper's names do not match the XML files; a missing label is not a verified empty image |
@@ -554,3 +588,7 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-21 | E1-J latency at each model's operating threshold; 0.001 kept as a separate campaign | At 0.001, NMS cost reflects candidates a deployed system never keeps |
 | 2026-12-21 | E1-J: 3 repeats in MAXN_SUPER as separate randomized blocks; per-layer-group profile; second engine build per FP16 model | Latency claims need run-to-run evidence, the bottleneck inside the network, and evidence that kernel selection does not decide the result |
 | 2026-12-21 | `edge.yaml`: HERIDAL frame root fixed to the extracted dataset root | COCO file names are relative to the dataset root; the old path would not find the images |
+| 2026-12-21 | E2-J shaping with HTB on the Jetson ingress (`link_shaper.sh`) instead of netem; rate-only conditions | The L4T kernel has no `sch_netem` or `cls_matchall`; HTB, u32 and ingress are built in; the bottleneck stays at the edge, and B is measured per condition |
+| 2026-12-21 | ARP settings (`arp_ignore 1`, `arp_announce 2`) on both machines and a MAC path check at every path switch | Both machines are on the router by cable and Wi-Fi; without this, test traffic can silently bypass the shaped interface |
+| 2026-12-21 | E2-J receivers: YOLO11s and D-FINE-S (comparison C1) | Size-matched CNN and transformer, instead of the RF-DETR-S placeholder |
+| 2026-12-21 | Training server: PyTorch ≥ 2.7 for CUDA ≥ 12.8, data copied from the Jetson and verified by sha256, preflight before the queue | The RTX 5070 needs `sm_120` kernels; copying `derived/` keeps the reported splits identical |

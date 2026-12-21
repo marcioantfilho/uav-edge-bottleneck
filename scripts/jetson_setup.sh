@@ -50,7 +50,7 @@ for tool in trtexec tegrastats nvpmodel jetson_clocks iperf3 tc; do
   fi
   echo "$tool: ${tool_path:-MISSING}" | tee -a "$ENV_OUT"
 done
-bash "$REPO/scripts/netem.sh" check | tee -a "$ENV_OUT" || echo "(link emulation will run on the laptop side; see README, section 9.1)"
+bash "$REPO/scripts/link_shaper.sh" check | tee -a "$ENV_OUT" || echo "STOP for E2-J: ingress rate shaping unavailable (README, section 9.1)"
 
 echo "== 5. power mode"
 if grep -q "NAME=MAXN_SUPER" /etc/nvpmodel.conf 2>/dev/null; then

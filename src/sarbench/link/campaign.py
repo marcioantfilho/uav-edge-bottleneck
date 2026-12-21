@@ -25,8 +25,55 @@ class Board:
     def ssh(self, command: str, timeout: int = 600, check: bool = True) -> str:
         return run_command(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.board_config["ssh"], command], timeout, check)
 
-    def netem(self, *args: str) -> str:
-        return self.ssh(f"LINK_IF={self.board_config['link_if']} bash {self.board_config['repo']}/scripts/netem.sh " + " ".join(args))
+    def shaper(self, *args: str) -> str:
+        return self.ssh(f"LINK_IF={self.board_config['link_if']} bash {self.board_config['repo']}/scripts/link_shaper.sh " + " ".join(args))
+
+    def link_mac(self) -> str:
+        return self.ssh(f"cat /sys/class/net/{self.board_config['link_if']}/address", timeout=20).strip().lower()
+
+    def neighbor_mac(self, address: str) -> str | None:
+        self.ssh(f"ping -c 2 -W 1 {address} >/dev/null || true", timeout=20, check=False)
+        return neighbor_from_json(self.ssh(f"ip -j neigh show {address}", timeout=20))
+
+
+def neighbor_from_json(text: str) -> str | None:
+    entries = [entry for entry in json.loads(text or "[]") if entry.get("lladdr")]
+    return entries[0]["lladdr"].lower() if entries else None
+
+
+def local_mac(device: str) -> str:
+    return Path(f"/sys/class/net/{device}/address").read_text().strip().lower()
+
+
+def local_ipv4(device: str) -> str | None:
+    entries = json.loads(run_command(["ip", "-j", "-4", "addr", "show", "dev", device]) or "[]")
+    addresses = [info["local"] for entry in entries for info in entry.get("addr_info", [])]
+    return addresses[0] if addresses else None
+
+
+def verify_path(config: dict, board: Board, medium: str) -> dict:
+    device = config["laptop"]["devices"][medium]
+    board_ip = config["board"]["ip"]
+    route = json.loads(run_command(["ip", "-j", "route", "get", board_ip]))[0]
+    run_command(["ping", "-c", "3", "-W", "1", board_ip], check=False)
+    laptop_sees = neighbor_from_json(run_command(["ip", "-j", "neigh", "show", board_ip]))
+    board_link_mac = board.link_mac()
+    laptop_ip = local_ipv4(device)
+    board_sees = board.neighbor_mac(laptop_ip) if laptop_ip else None
+    expected_laptop_mac = local_mac(device)
+    path = {"medium": medium, "laptop_device": device, "route_device": route.get("dev"), "laptop_ip": laptop_ip,
+            "laptop_sees_board_mac": laptop_sees, "board_link_mac": board_link_mac,
+            "board_sees_laptop_mac": board_sees, "laptop_device_mac": expected_laptop_mac}
+    problems = []
+    if route.get("dev") != device:
+        problems.append(f"route to {board_ip} leaves through {route.get('dev')}, expected {device}")
+    if laptop_sees != board_link_mac:
+        problems.append(f"laptop reaches the board at MAC {laptop_sees}, not at the shaped interface {board_link_mac} (ARP flux?)")
+    if board_sees != expected_laptop_mac:
+        problems.append(f"board answers to MAC {board_sees}, not to the laptop {device} MAC {expected_laptop_mac} (ARP flux?)")
+    if problems:
+        raise RuntimeError("path check failed: " + "; ".join(problems) + f"\n{json.dumps(path)}")
+    return path
 
     def ensure_iperf(self) -> None:
         self.ssh(f"pgrep -f 'iperf3 -s -p {self.board_config['iperf_port']}' >/dev/null || "
@@ -72,9 +119,10 @@ def set_path(config: dict, board: Board, condition: dict) -> None:
     run_command(["nmcli", "connection", "down", profile_down], check=False)
     run_command(["nmcli", "connection", "up", profile_up])
     time.sleep(5)
-    board.netem("clear")
+    print(json.dumps(verify_path(config, board, medium)), flush=True)
+    board.shaper("clear")
     if condition["kind"] == "emulated":
-        print(board.netem("apply", str(condition["rate_mbit"])).strip(), flush=True)
+        print(board.shaper("apply", str(condition["rate_mbit"])).strip(), flush=True)
 
 
 def closed_runs(config: dict) -> list[dict]:
@@ -192,7 +240,7 @@ def run(config: dict) -> None:
             save_state(state_path, state)
     finally:
         board.stop_receiver()
-        board.netem("clear")
+        board.shaper("clear")
 
 
 def check(config: dict) -> int:
@@ -203,7 +251,20 @@ def check(config: dict) -> int:
     board = Board(config)
     try:
         print(board.ssh("hostname; cat /etc/nv_tegra_release | head -1", timeout=20))
-        print(board.netem("check"))
+        print(board.shaper("check"))
+        active = run_command(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"]).split()
+        for name, profile in config["laptop"]["profiles"].items():
+            if profile in active:
+                print(json.dumps(verify_path(config, board, name)))
+        for name, profile in config["laptop"]["profiles"].items():
+            if subprocess.run(["nmcli", "-g", "connection.id", "connection", "show", "id", profile], capture_output=True).returncode:
+                problems.append(f"laptop NetworkManager profile {profile} ({name}) missing; run scripts/laptop_setup.sh")
+        for key in ("arp_ignore", "arp_announce"):
+            laptop_value = Path(f"/proc/sys/net/ipv4/conf/all/{key}").read_text().strip()
+            board_value = board.ssh(f"cat /proc/sys/net/ipv4/conf/all/{key}", timeout=20).strip()
+            wanted = {"arp_ignore": "1", "arp_announce": "2"}[key]
+            if laptop_value != wanted or board_value != wanted:
+                problems.append(f"{key} must be {wanted} on both sides (laptop {laptop_value}, board {board_value})")
         laptop_commit = run_command(["git", "rev-parse", "HEAD"]).strip()
         board_state = board.ssh(f"cd {config['board']['repo']} && git rev-parse HEAD && git status --porcelain | wc -l").split()
         if board_state[0] != laptop_commit or board_state[1] != "0":

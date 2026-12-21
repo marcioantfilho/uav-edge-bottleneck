@@ -1,3 +1,4 @@
+raw_root: $SAR_DATA/raw
 derived_root: $SAR_DATA/derived
 tiles_root: $SAR_DATA/tiles
 sets_root: $SAR_DATA/sets
@@ -13,6 +14,10 @@ training_tiles:
 datasets:
   visdrone:
     converter: visdrone
+    archives:
+      - {path: visdrone/zips/VisDrone2019-DET-train.zip, bytes: 1549875511, sha256: 86a77eba93137bfc16e4993860de9245b0675c0dba0d3ab98fb458699e256f84}
+      - {path: visdrone/zips/VisDrone2019-DET-val.zip, bytes: 81638851, sha256: abeea063037e5d20398837deb11084e652402a34ddf4f207bdf541a6f2a35ef9}
+      - {path: visdrone/zips/VisDrone2019-DET-test-dev.zip, bytes: 311251787, sha256: b28a94b06dfd9e36ce77ff8155fb82b9d2c030f198a76105933bd56c6ea6a68d}
     root: $SAR_DATA/raw/visdrone
     split_policy: official
     near_duplicates: true
@@ -20,6 +25,11 @@ datasets:
 
   tinyperson:
     converter: tinyperson
+    archives:
+      - {path: tinyperson/tiny_set/train.tar.gz, bytes: 369521204, sha256: 8ae1ba954aeaabb8fac6bde88c9de21bcd8874a8a1e3f239259707b61a9c3ced}
+      - {path: tinyperson/tiny_set/test.tar.gz, bytes: 573919805, sha256: 73af8f535146f3b4d20ab34a98c4b69c00cbc6df6bed64f5cb2bc652a6272712}
+      - {path: tinyperson/tiny_set/annotations/tiny_set_train.json, bytes: 10838570, sha256: 4c2683bf695d6be08667c52e262ec4f1790ebeeba04cb5200424a05464a5eeea}
+      - {path: tinyperson/tiny_set/annotations/tiny_set_test.json, bytes: 7995907, sha256: 0cfcbbcc7433ad5bdc6b856df1d109188cda48035506bda1f16b7e2261c63d57}
     root: $SAR_DATA/raw/tinyperson/tiny_set
     annotation_files: {train: annotations/tiny_set_train.json, test: annotations/tiny_set_test.json}
     image_dirs: {train: train, test: test}
@@ -30,6 +40,8 @@ datasets:
 
   heridal:
     converter: heridal
+    archives:
+      - {path: heridal/heridal_keras_retinanet_voc.zip, bytes: 8311735812, sha256: 63ea51b29d67f9b95cc600674c6ccfa719688594404b5311a9164fb41a0448a3}
     root: $SAR_DATA/raw/heridal/extracted/heridal_keras_retinanet_voc
     image_dir: JPEGImages
     person_names: [person, human, people]
@@ -43,6 +55,8 @@ datasets:
 
   sard:
     converter: sard
+    archives:
+      - {path: sard/SARD-fixed.zip, bytes: 4757853954, sha256: 1952648fd40ffd3fd1ada455526250fba89ec9c38914f61b7a918d33d46a8bf6}
     root: $SAR_DATA/raw/sard/extracted/SARD
     person_names: [stands, seated, laying_down, not_defined, walking, running,
                    standing, sitting, lying, "not defined", person, human]

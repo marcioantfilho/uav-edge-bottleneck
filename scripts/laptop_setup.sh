@@ -44,7 +44,11 @@ nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-11-wireless"{print $1}' | whi
   fi
 done
 
-echo "== 5. CPU governor"
+echo "== 5. ARP answered only by the interface that owns the address"
+printf 'net.ipv4.conf.all.arp_ignore = 1\nnet.ipv4.conf.all.arp_announce = 2\n' > /etc/sysctl.d/90-sarbench-link.conf
+sysctl -q -p /etc/sysctl.d/90-sarbench-link.conf
+
+echo "== 6. CPU governor"
 for governor in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do echo performance > "$governor"; done
 cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor | sort | uniq -c
 
@@ -68,6 +72,6 @@ cat <<EOF
 Done. To undo:
   sudo nmcli con delete id sar-wired; sudo nmcli con delete id sar-wifi
   sudo nmcli con modify id <profile> connection.autoconnect yes      (profiles listed in step 4)
-  reboot (the governor returns to its default)
-Next: ssh-copy-id <user>@192.168.250.2, then  PYTHONPATH=src python3 -m sarbench.link.campaign --check
+  sudo rm /etc/sysctl.d/90-sarbench-link.conf; reboot (the ARP settings and the governor return to their defaults)
+Next: on the Jetson, sudo bash scripts/jetson_link_setup.sh <copy of this laptop's ~/.ssh/id_*.pub>; then  PYTHONPATH=src python3 -m sarbench.link.campaign --check
 EOF

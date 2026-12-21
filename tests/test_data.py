@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from helpers import write_jpeg_header, write_png
-from sarbench.data import common, convert, dedup, formats, split, tiles
+from sarbench.data import common, convert, dedup, formats, split, tiles, verify
 from sarbench.data.common import Item
 
 
@@ -152,6 +152,31 @@ class TestFormats(unittest.TestCase):
             rfdetr_coco = json.loads((out_dir / "rfdetr" / "valid" / "_annotations.coco.json").read_text())
             self.assertEqual(len(rfdetr_coco["images"]), 2)
             self.assertTrue((out_dir / "rfdetr" / "valid" / rfdetr_coco["images"][0]["file_name"]).exists())
+
+
+class TestVerify(unittest.TestCase):
+    def test_archives_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_dir = Path(tmp_dir)
+            archive = tmp_dir / "raw" / "set" / "data.zip"
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"payload")
+            good = {"path": "set/data.zip", "bytes": 7, "sha256": verify.sha256_file(archive)}
+            self.assertEqual(verify.check_archives(tmp_dir / "raw", [good], hash_files=True), [])
+            wrong_hash = dict(good, sha256="0" * 64)
+            self.assertIn("sha256 differs", verify.check_archives(tmp_dir / "raw", [wrong_hash], hash_files=True)[0])
+            self.assertEqual(verify.check_archives(tmp_dir / "raw", [wrong_hash], hash_files=False), [])
+            self.assertIn("bytes", verify.check_archives(tmp_dir / "raw", [dict(good, bytes=8)], hash_files=False)[0])
+            self.assertIn("missing", verify.check_archives(tmp_dir / "raw", [dict(good, path="set/none.zip")], True)[0])
+            image = write_png(tmp_dir / "root" / "images" / "a.png", 4, 4)
+            manifest = tmp_dir / "manifest.csv"
+            manifest.write_text("file_name,sha256,split,group,width,height,persons\n"
+                                f"images/a.png,{verify.sha256_file(image)},train,g,4,4,0\n"
+                                f"images/b.png,{'0' * 64},train,g,4,4,0\n")
+            checked, problems = verify.check_manifest(tmp_dir / "root", manifest, hash_files=True)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("missing image", problems[0])
 
 
 if __name__ == "__main__":
