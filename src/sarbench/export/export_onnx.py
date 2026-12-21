@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -24,7 +25,17 @@ def _ultralytics(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
         export_options["nms"] = model_config["export_nms"]
     path = Path(model.export(**export_options))
     shutil.move(str(path), out_path)
+    write_ultralytics_groups(model, out_path)
     return out_path
+
+
+def write_ultralytics_groups(model, out_path: Path) -> None:
+    from ..edge.layer_profile import ultralytics_rules
+    n_backbone = len(model.model.yaml["backbone"])
+    n_modules = len(model.model.model)
+    record = {"source": "ultralytics model yaml", "n_backbone": n_backbone, "n_modules": n_modules,
+              "rules": ultralytics_rules(n_backbone, n_modules)}
+    out_path.with_suffix(".groups.json").write_text(json.dumps(record, indent=2))
 
 
 def _rfdetr(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
@@ -91,6 +102,8 @@ def export(name: str, model_config: dict, checkpoint: Path, out_path: Path) -> P
     path = EXPORTERS[model_config["framework"]](model_config, Path(checkpoint), out_path)
     import onnx
     onnx.checker.check_model(str(path))
+    from .model_size import write_size
+    print(json.dumps(write_size(path)))
     return path
 
 

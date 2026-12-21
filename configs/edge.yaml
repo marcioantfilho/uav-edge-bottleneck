@@ -9,12 +9,27 @@ cool_to: 50.0
 cool_timeout_s: 1200
 
 power_modes: [MAXN_SUPER, 15W]
+repeats: {MAXN_SUPER: 3, 15W: 1}
 
 framesets:
-  - {name: heridal4k, annotations: $SAR_DATA/derived/heridal/test.json, images_root: $SAR_DATA/raw/heridal, frame_count: 40}
+  - {name: heridal4k, annotations: $SAR_DATA/derived/heridal/test.json, images_root: $SAR_DATA/raw/heridal/extracted/heridal_keras_retinanet_voc, frame_count: 40}
   - {name: visdrone, annotations: $SAR_DATA/derived/visdrone/test.json, images_root: $SAR_DATA/raw/visdrone, frame_count: 40}
 
 engines:
+  - {tag: yolo11s_fp16, model: yolo11s, precision: fp16, max_batch: 8, engine: engines/yolo11s_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: yolo11s_int8, model: yolo11s, precision: int8, max_batch: 8, engine: engines/yolo11s_s0_int8_b8.engine, operating_min_score: null}
+  - {tag: yolo26s_fp16, model: yolo26s, precision: fp16, max_batch: 8, engine: engines/yolo26s_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: yolo26s_int8, model: yolo26s, precision: int8, max_batch: 8, engine: engines/yolo26s_s0_int8_b8.engine, operating_min_score: null}
+  - {tag: dfine_s_fp16, model: dfine_s, precision: fp16, max_batch: 8, engine: engines/dfine_s_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: dfine_s_int8, model: dfine_s, precision: int8, max_batch: 8, engine: engines/dfine_s_s0_int8_b8.engine, operating_min_score: null}
+  - {tag: deimv2_s_fp16, model: deimv2_s, precision: fp16, max_batch: 8, engine: engines/deimv2_s_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: deimv2_s_int8, model: deimv2_s, precision: int8, max_batch: 8, engine: engines/deimv2_s_s0_int8_b8.engine, operating_min_score: null}
+  - {tag: yolo11l_fp16, model: yolo11l, precision: fp16, max_batch: 8, engine: engines/yolo11l_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: yolo11l_int8, model: yolo11l, precision: int8, max_batch: 8, engine: engines/yolo11l_s0_int8_b8.engine, operating_min_score: null}
+  - {tag: rtdetr_l_fp16, model: rtdetr_l, precision: fp16, max_batch: 8, engine: engines/rtdetr_l_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: rtdetr_l_int8, model: rtdetr_l, precision: int8, max_batch: 8, engine: engines/rtdetr_l_s0_int8_b8.engine, operating_min_score: null}
+  - {tag: rfdetr_s_fp16, model: rfdetr_s, precision: fp16, max_batch: 8, engine: engines/rfdetr_s_s0_fp16_b8.engine, operating_min_score: null}
+  - {tag: rfdetr_s_int8, model: rfdetr_s, precision: int8, max_batch: 8, engine: engines/rfdetr_s_s0_int8_b8.engine, operating_min_score: null}
 
 campaigns:
   - name: main
@@ -23,10 +38,31 @@ campaigns:
     strategies: ["tile:640:128"]
     batches: [1, 8]
     decoders: [cpu]
+    score_modes: [operating]
+  - name: batch_scaling
+    power_modes: [MAXN_SUPER]
+    max_repeats: 1
+    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, deimv2_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
+    framesets: [heridal4k]
+    strategies: ["tile:640:128"]
+    batches: [1, 2, 4, 8]
+    decoders: [cpu]
+    score_modes: [operating]
+  - name: score_floor
+    power_modes: [MAXN_SUPER]
+    max_repeats: 1
+    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, deimv2_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
+    framesets: [heridal4k]
+    strategies: ["tile:640:128"]
+    batches: [8]
+    decoders: [cpu]
+    score_modes: [floor]
   - name: ablation
     power_modes: [MAXN_SUPER]
-    engines: []
+    max_repeats: 1
+    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, deimv2_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
     framesets: [heridal4k]
     strategies: ["tile:640:128", "tile:640:64", "resize:640"]
-    batches: [8]
+    batches: [1, 8]
     decoders: [cpu, gpu]
+    score_modes: [operating]

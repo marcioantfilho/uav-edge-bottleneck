@@ -39,7 +39,10 @@ def bootstrap_ci(records: Sequence[ImageRecord], stat: Callable[[list[ImageRecor
 
 def paired_bootstrap_diff(records_a: Sequence[ImageRecord], records_b: Sequence[ImageRecord],
                           stat: Callable[[list[ImageRecord]], float | None],
-                          n_resamples: int = 2000, seed: int = 0, alpha: float = 0.05) -> dict:
+                          n_resamples: int = 2000, seed: int = 0, alpha: float = 0.05,
+                          stat_b: Callable[[list[ImageRecord]], float | None] | None = None) -> dict:
+    stat_a = stat
+    stat_b = stat_b or stat
     groups_a = {group: members for group, members in zip(sorted({record.group for record in records_a}), by_group(records_a))}
     groups_b = {group: members for group, members in zip(sorted({record.group for record in records_b}), by_group(records_b))}
     if set(groups_a) != set(groups_b):
@@ -49,12 +52,12 @@ def paired_bootstrap_diff(records_a: Sequence[ImageRecord], records_b: Sequence[
     diffs = []
     for _ in range(n_resamples):
         picked = [keys[random_generator.randrange(len(keys))] for _ in keys]
-        value_a = stat([record for group in picked for record in groups_a[group]])
-        value_b = stat([record for group in picked for record in groups_b[group]])
+        value_a = stat_a([record for group in picked for record in groups_a[group]])
+        value_b = stat_b([record for group in picked for record in groups_b[group]])
         if value_a is not None and value_b is not None:
             diffs.append(value_b - value_a)
     diffs.sort()
-    point_a, point_b = stat(list(records_a)), stat(list(records_b))
+    point_a, point_b = stat_a(list(records_a)), stat_b(list(records_b))
     return {"point": None if point_a is None or point_b is None else point_b - point_a,
             "lo": percentile(diffs, alpha / 2), "hi": percentile(diffs, 1 - alpha / 2),
             "n_boot": len(diffs), "n_groups": len(keys), "seed": seed}

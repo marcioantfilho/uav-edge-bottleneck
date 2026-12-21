@@ -13,30 +13,35 @@ defaults:
   device: 0
   max_det: 1000
 
+convergence:
+  window_fraction: 0.1
+  min_gain_ap50: 0.005
+  extend_fraction: 0.25
+
 jobs:
   - tier: A
     sets: [union]
-    models: [yolov8s, yolo11s, yolo26s, rtdetr_l, dfine_s, rfdetr_s, frcnn_r50]
+    models: [yolo11s, yolo26s, dfine_s, deimv2_s, yolo11l, rtdetr_l, rfdetr_s, frcnn_r50]
     seeds: [0, 1, 2]
   - tier: X
     sets: [visdrone, tinyperson, heridal, sard]
-    models: [yolo11s, rfdetr_s, frcnn_r50]
+    models: [yolo11s, dfine_s, rfdetr_s, frcnn_r50]
     seeds: [0]
   - tier: B
     sets: [union]
-    models: [yolo12s, deimv2_s]
+    models: [yolov8s, yolo12s]
     seeds: [0]
   - tier: X2
     sets: [visdrone, tinyperson, heridal, sard]
-    models: [yolo11s, rfdetr_s, frcnn_r50]
+    models: [yolo11s, dfine_s, rfdetr_s]
     seeds: [1, 2]
   - tier: S
     sets: [union]
-    models: [yolo11s, rfdetr_s, frcnn_r50]
+    models: [yolo11s, dfine_s, rfdetr_s]
     seeds: [3, 4]
 
 estimates_gpu_h:
   reference_gpu: "RTX 5070 12 GB (the server of the RK3588 study)"
-  per_model_union: {yolov8s: 4, yolo11s: 4, yolo26s: 4.5, yolo12s: 5, rtdetr_l: 8, dfine_s: 6,
+  per_model_union: {yolov8s: 4, yolo11s: 4, yolo26s: 4.5, yolo12s: 5, yolo11l: 8, rtdetr_l: 8, dfine_s: 6,
                     deimv2_s: 7, rfdetr_s: 7, frcnn_r50: 6}
   set_scale: {union: 1.0, visdrone: 0.4, tinyperson: 0.25, heridal: 0.2, sard: 0.15}

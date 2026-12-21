@@ -1,0 +1,41 @@
+size_classes:
+  tolerance: 0.30
+  classes:
+    S: {reference_model: yolo11s, reference_params: null}
+    L: {reference_model: yolo11l, reference_params: null}
+
+comparisons:
+  - id: C1
+    factor: CNN detector vs DETR detector at matched size, ImageNet-scale backbones
+    model_a: yolo11s
+    model_b: dfine_s
+    requires_same_size_class: true
+  - id: C2
+    factor: CNN vs DETR inside one framework (same trainer, augmentation and export path)
+    model_a: yolo11l
+    model_b: rtdetr_l
+    requires_same_size_class: true
+  - id: C3
+    factor: NMS vs NMS-free inside the YOLO family (isolates the post-processing stage)
+    model_a: yolo11s
+    model_b: yolo26s
+    requires_same_size_class: true
+  - id: C4
+    factor: foundation-model backbone inside the D-FINE lineage (HGNetv2 vs DINOv3)
+    model_a: dfine_s
+    model_b: deimv2_s
+    requires_same_size_class: true
+  - id: C5
+    factor: scale inside the YOLO family (where the bottleneck moves as compute grows)
+    model_a: yolo11s
+    model_b: yolo11l
+    requires_same_size_class: false
+  - id: C6
+    factor: DINOv2 real-time DETR against the matched CNN of its measured size class
+    model_a: auto
+    model_b: rfdetr_s
+    requires_same_size_class: true
+
+latency_claim:
+  min_relative_difference: 0.05
+  rule: every repeat median of the faster model below every repeat median of the slower one

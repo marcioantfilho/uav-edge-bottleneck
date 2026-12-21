@@ -28,6 +28,13 @@ models:
     layout: yolo_auto
     export_nms: false
     max_batch: 8
+  yolo11l:
+    family: yolo-cnn
+    framework: ultralytics
+    weights: yolo11l.pt
+    input_size: 640
+    layout: yolo_raw
+    max_batch: 8
   yolo12s:
     family: yolo-attention
     framework: ultralytics
@@ -56,6 +63,10 @@ models:
     orig_size_input: orig_target_sizes
     max_batch: 8
     train: {epochs: 72, batch: 8}
+    layer_groups: &dfine_groups
+      neck_encoder: "/encoder/"
+      head_decoder: "/decoder/|/postprocessor/"
+      backbone: "/backbone/"
   rfdetr_s:
     family: detr-dinov2
     framework: rfdetr
@@ -67,6 +78,10 @@ models:
     nc_logits: true
     max_batch: 8
     train: {epochs: 50, batch_size: 8, grad_accum_steps: 2, lr: 0.0001}
+    layer_groups:
+      neck_encoder: "projector"
+      backbone: "/backbone/"
+      head_decoder: "/transformer/|class_embed|bbox_embed|enc_out|refpoint|query_feat"
   deimv2_s:
     family: detr-dinov3
     framework: dfine
@@ -79,6 +94,7 @@ models:
     orig_size_input: orig_target_sizes
     max_batch: 8
     train: {epochs: 60, batch: 8}
+    layer_groups: *dfine_groups
 
   frcnn_r50:
     family: two-stage
@@ -89,3 +105,7 @@ models:
     max_batch: 1
     max_det: 300
     train: {epochs: 24, batch: 8}
+    layer_groups:
+      neck_encoder: "/backbone/fpn/"
+      backbone: "/backbone/body/"
+      head_decoder: "/rpn/|/roi_heads/|/transform/"

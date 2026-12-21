@@ -98,7 +98,7 @@ def train_dfine(job, model_config, train_config, set_dir: Path, run_dir: Path, s
     import yaml
     repo = expand(model_config["repo_dir"])
     if not (repo / "train.py").exists():
-        raise SystemExit(f"STOP: {repo} is not a D-FINE / DEIM checkout (see README, section 5.1)")
+        raise SystemExit(f"STOP: {repo} is not a D-FINE / DEIM checkout (see README, section 5.2)")
     hyperparams = dict(model_config.get("train", {}))
     epochs = 1 if smoke else hyperparams.get("epochs")
     dfine_config = {"__include__": [str(repo / model_config["base_config"])],

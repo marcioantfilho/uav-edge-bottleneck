@@ -87,7 +87,7 @@ def run_one(item: dict, config: dict, models_config: dict, framesets: dict, out_
         board.lock_clocks()
     runner = TrtRunner(item["engine"])
     spec.max_batch = runner.max_batch
-    pipeline = Pipeline(spec, runner, Strategy.parse(item["strategy"]), min_score=config["conf"], nms_iou=post_config["nms_iou"],
+    pipeline = Pipeline(spec, runner, Strategy.parse(item["strategy"]), min_score=min_score_for(item, config), nms_iou=post_config["nms_iou"],
                     merge_iou=post_config["merge_iou"], merge_metric=post_config["merge_metric"], max_det_tile=post_config["max_det_tile"],
                     max_det=post_config["max_det"], batch=item["batch"], decoder=item.get("decoder", "cpu"))
     for index in range(config["warmup"]):
@@ -146,32 +146,54 @@ def idle_power(mode: str, seconds: int, out_dir: Path, interval_ms: int) -> dict
     return result
 
 
+def repeats_for(config: dict, mode: str) -> int:
+    repeats = config.get("repeats", 1)
+    return repeats.get(mode, 1) if isinstance(repeats, dict) else repeats
+
+
 def make_plan(config: dict) -> list[dict]:
-    engines = {engine["tag"]: engine for engine in config["engines"]}
-    seen, items = set(), []
+    engines = {engine["tag"]: engine for engine in config["engines"] or []}
+    items = []
     for mode in config["power_modes"]:
-        block = []
-        for campaign in config["campaigns"]:
-            if mode not in campaign.get("power_modes", config["power_modes"]):
-                continue
-            for tag in campaign["engines"] or list(engines):
-                engine = engines[tag]
-                for frameset in campaign["framesets"]:
-                    for strategy in campaign["strategies"]:
-                        for batch in campaign["batches"]:
-                            if batch > engine["max_batch"] or (strategy.startswith("resize") and batch > 1):
-                                continue
-                            for decoder in campaign["decoders"]:
-                                run_id = f"{mode}_{tag}_{frameset}_{strategy.replace(':', '-')}_b{batch}_{decoder}"
-                                if run_id in seen:
+        for repeat in range(1, repeats_for(config, mode) + 1):
+            seen, block = set(), []
+            for campaign in config["campaigns"]:
+                if mode not in campaign.get("power_modes", config["power_modes"]):
+                    continue
+                if repeat > campaign.get("max_repeats", repeat):
+                    continue
+                for tag in campaign["engines"] or list(engines):
+                    engine = engines[tag]
+                    for frameset in campaign["framesets"]:
+                        for strategy in campaign["strategies"]:
+                            for batch in campaign["batches"]:
+                                if batch > engine["max_batch"] or (strategy.startswith("resize") and batch > 1):
                                     continue
-                                seen.add(run_id)
-                                block.append({"run_id": run_id, "campaign": campaign["name"], "power_mode": mode,
-                                              "model": engine["model"], "engine": engine["engine"], "precision": engine["precision"],
-                                              "frameset": frameset, "strategy": strategy, "batch": batch, "decoder": decoder})
-        random.Random(f"{config['seed']}-{mode}").shuffle(block)
-        items += block
+                                for decoder in campaign["decoders"]:
+                                    for score_mode in campaign.get("score_modes", ["floor"]):
+                                        run_id = (f"{mode}_{tag}_{frameset}_{strategy.replace(':', '-')}_b{batch}_{decoder}"
+                                                  f"_{score_mode}_r{repeat}")
+                                        if run_id in seen:
+                                            continue
+                                        seen.add(run_id)
+                                        block.append({"run_id": run_id, "campaign": campaign["name"], "power_mode": mode,
+                                                      "repeat": repeat, "model": engine["model"], "engine": engine["engine"],
+                                                      "precision": engine["precision"], "frameset": frameset,
+                                                      "strategy": strategy, "batch": batch, "decoder": decoder,
+                                                      "score_mode": score_mode,
+                                                      "operating_min_score": engine.get("operating_min_score")})
+            random.Random(f"{config['seed']}-{mode}-{repeat}").shuffle(block)
+            items += block
     return items
+
+
+def min_score_for(item: dict, config: dict) -> float:
+    if item.get("score_mode", "floor") == "floor":
+        return config["conf"]
+    if item.get("operating_min_score") is None:
+        raise SystemExit(f"STOP: {item['run_id']} needs operating_min_score for engine {item['engine']} "
+                         "(the max-F1 threshold from the training set's validation, see README section 8.3)")
+    return float(item["operating_min_score"])
 
 
 def main() -> int:
