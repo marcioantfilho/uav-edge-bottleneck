@@ -35,6 +35,8 @@ def main() -> int:
     parser.add_argument("--n", type=int, default=512)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--method", default="entropy", choices=["entropy", "max"])
+    parser.add_argument("--high-precision", default="fp16", choices=["fp16", "fp32"],
+                        help="type of the layers left unquantized (TensorRT 11 runs them in the type the ONNX gives)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
@@ -43,7 +45,7 @@ def main() -> int:
     calibration = calibration_batch(args.tiles, args.n, spec["input_size"], spec.get("normalize", "unit"), args.seed)
     from modelopt.onnx.quantization import quantize
     options = dict(onnx_path=str(args.onnx), quantize_mode="int8", calibration_method=args.method,
-              output_path=str(args.out))
+              output_path=str(args.out), high_precision_dtype=args.high_precision)
     if spec.get("orig_size_input"):
         input_size = spec["input_size"]
         options["calibration_data"] = {"images": calibration, spec["orig_size_input"]: np.tile(np.array([[input_size, input_size]], np.int64), (len(calibration), 1))}
@@ -51,7 +53,7 @@ def main() -> int:
         options["calibration_data"] = calibration
     quantize(**options)
     meta = {"model": args.model, "onnx": str(args.onnx), "tiles": str(args.tiles), "n": len(calibration), "seed": args.seed,
-            "method": args.method, "out": str(args.out)}
+            "method": args.method, "high_precision": args.high_precision, "out": str(args.out)}
     args.out.with_suffix(".json").write_text(json.dumps(meta, indent=2))
     print(json.dumps(meta))
     return 0

@@ -267,12 +267,21 @@ Each model goes through 1 epoch → ONNX → FP16 engine on the Jetson → parit
 ### 5.3 Export and INT8
 
 - ONNX opset 17, dynamic batch from 1 to 8 where the framework allows it.
-- **Explicit INT8** (Q/DQ nodes via NVIDIA ModelOpt): calibration with 512 **training** tiles of the same set (seed 0), preprocessed as in the pipeline; engine built on the Jetson with `--int8 --fp16`. The INT8 accuracy loss is measured on the Jetson itself (expected to be larger for DETRs than for CNNs).
+- **TensorRT 11 is strongly typed**: `trtexec` no longer has `--fp16` or `--int8`; every layer runs in the precision written in the ONNX. Precision is therefore set at export, the same way for every model:
+  - **FP16**: NVIDIA ModelOpt AutoCast converts the FP32 ONNX to FP16 with FP32 inputs and outputs (`export/to_fp16.py`). Layers AutoCast keeps in FP32 for range reasons stay in FP32, and their share of GPU time is reported (section 8.3).
+  - **Explicit INT8** (Q/DQ nodes via ModelOpt): calibration with 512 **training** tiles of the same set (seed 0), preprocessed as in the pipeline; non-quantized layers in FP16 (`--high-precision fp16`). The INT8 accuracy loss is measured on the Jetson itself (expected to be larger for DETRs than for CNNs).
+  - `trt_build` reads the precision back from the ONNX (initializer types, Q/DQ count) and refuses to build an engine whose label does not match it.
+- **Preprocessing folded into the engine** (`export/fold_preprocess.py`): the engine takes the uint8 tiles as they come out of the decoder (`[batch, 640, 640, 3]`), and the conversion to float, HWC→CHW and normalization (`/255`, or ImageNet mean/std for D-FINE, DEIMv2 and RF-DETR) run on the GPU as the first layers of the network, under `/sar_preprocess/`. Same model, same numbers: on the smoke engine the folded and unfolded outputs are bit-identical for both normalizations. This is the deployed configuration; the CPU-preprocessing engines stay as an ablation (section 8.3).
+- Order: FP32 export → FP16 (AutoCast) or INT8 (ModelOpt, calibrated on the unfolded graph) → fold → engine.
 
 ```bash
-python -m sarbench.export.export_onnx --model yolo11s --ckpt runs/union/yolo11s/s0/train/weights/best.pt --out runs/union/yolo11s/s0/model.onnx
-python -m sarbench.export.quantize --model yolo11s --onnx runs/union/yolo11s/s0/model.onnx \
-    --tiles $SAR_DATA/sets/t640/union/coco/train.json --n 512 --out runs/union/yolo11s/s0/model_int8_qdq.onnx
+R=runs/union/yolo11s/s0
+python -m sarbench.export.export_onnx --model yolo11s --ckpt $R/train/weights/best.pt --out $R/model.onnx
+python -m sarbench.export.to_fp16 --onnx $R/model.onnx --out $R/model_fp16.onnx          # done by train.run too
+python -m sarbench.export.quantize --model yolo11s --onnx $R/model.onnx \
+    --tiles $SAR_DATA/sets/t640/union/coco/train.json --n 512 --out $R/model_int8_qdq.onnx
+python -m sarbench.export.fold_preprocess --model yolo11s --onnx $R/model_fp16.onnx --out $R/model_fp16_u8.onnx   # done by train.run too
+python -m sarbench.export.fold_preprocess --model yolo11s --onnx $R/model_int8_qdq.onnx --out $R/model_int8_u8.onnx
 ```
 
 ## 6. Training
@@ -408,13 +417,15 @@ Jetson Orin Nano Super Developer Kit, 8 GB, NVMe, fan. State checked on 2026-12-
 | Network | Wi-Fi `wlP1p1s0`; wired `enP8p1s0` |
 | Tools | trtexec, tegrastats, iperf3, tc, ethtool present; user `pedal` with passwordless sudo |
 | Kernel traffic control | **no `sch_netem`, no `cls_matchall`** (not built in L4T 6.8.12-tegra); HTB, TBF, u32 and ingress built in; `ifb` and `act_mirred` as modules |
-| Network | Wi-Fi to the lab router (DHCP); the Ethernet port had no cable; root had no authorized key; `arp_ignore = 0` |
+| Network | Wi-Fi to the lab router (DHCP); the Ethernet port had no cable; root had no authorized key; `arp_ignore = 0`; IPv6 has no route, so `/etc/gai.conf` prefers IPv4 (otherwise pip and git hang) |
+| TensorRT 11 `trtexec` | strongly typed: `--fp16`, `--int8` removed; `--useSpinWait`, `--noDataTransfers`, `--useCudaGraph`, `--separateProfileRun` are ignored no-ops, so they are not passed |
+| Python packages | `pip` would pull numpy 2, which breaks the JetPack OpenCV build: `requirements/jetson.txt` pins `numpy<2` |
 
 - **No DLA** on the Orin Nano: all inference runs on the Ampere GPU (1024 CUDA cores, 32 tensor cores), in FP16 or INT8.
 - **8 GB shared** between CPU and GPU: with transformers and 4000×3000 frames, memory may become the limit before compute. Peak RAM is recorded.
 - **Energy** via `tegrastats` (VDD_IN, VDD_CPU_GPU_CV, VDD_SOC). Energy per frame uses VDD_IN, what the drone battery would pay.
 - **Do not upgrade JetPack mid-study**: engines built with one TensorRT version do not load in another.
-- **Pending for the smoke phase**: the runner (`edge/trt_runner.py`) and the `trtexec` options were written for the TensorRT 10 API; the board has 11.4, and this must be checked with the engines built from each family's COCO weights.
+- **TensorRT 11 checked on 2026-12-21** with a synthetic FP16 network: build, `trtexec` profile, layer profile, runner (`edge/trt_runner.py`) and a dry `bench` run on real HERIDAL frames all work. Engines from each family's COCO weights are still built in the smoke phase.
 
 ### 8.2 Setup
 
@@ -435,14 +446,28 @@ The bottleneck is located at two levels, with the same engines:
 1. **Pipeline stage** (`sarbench.edge.bench`): decoding, preprocessing, H2D copy, network, D2H copy and post-processing of a whole 4000×3000 frame.
 2. **Inside the network** (`sarbench.edge.layer_profile`): the TensorRT per-layer profile, grouped into backbone, neck/encoder, head/decoder and format conversions (`reformat`), plus the share of GPU time spent in layers left in FP32. For Ultralytics models the groups come from the model's own YAML at export (`model.groups.json`); for the others from the patterns in `models.yaml`. This is where CNNs and transformers are expected to differ most: attention and deformable-attention layers, FP32 fallbacks in FP16/INT8 engines, and conversions between them.
 
-**Campaigns** (`configs/edge.yaml`, 301 runs):
+**Campaigns** (`configs/edge.yaml`, 315 runs):
 
 | Campaign | Engines | Varies | Repeats |
 |---|---|---|---|
-| main | the 7 TensorRT models × FP16/INT8 | frame set (HERIDAL 4000×3000, VisDrone), batch 1 and 8, power mode (MAXN_SUPER, 15W) | 3 in MAXN_SUPER, 1 in 15W |
+| main | the 7 TensorRT models × FP16/INT8, preprocessing folded | frame set (HERIDAL 4000×3000, VisDrone), batch 1 and 8, power mode (MAXN_SUPER, 15W) | 3 in MAXN_SUPER, 1 in 15W |
 | batch_scaling | FP16 | batch 1, 2, 4, 8 (HERIDAL, MAXN_SUPER) | 1 |
 | score_floor | FP16 | score threshold 0.001 instead of the operating threshold | 1 |
 | ablation | FP16 | 640/64 tiles, whole frame resized to 640, GPU JPEG decoding | 1 |
+| cpu_preprocess | FP16, preprocessing on the CPU | the same network fed with float tiles normalized by numpy (HERIDAL, batch 1 and 8) | 1 |
+
+**What the smoke run already shows** (synthetic 3-layer FP16 network, so the network itself is almost free; one 4000×3000 HERIDAL frame = 48 tiles of 640 with 128 overlap, batch 8, MAXN_SUPER, medians in ms):
+
+| Stage | CPU preprocessing | Folded preprocessing |
+|---|---|---|
+| JPEG decode (CPU) | 159 | 158 |
+| Preprocess (crop, and for the CPU variant float conversion and normalization) | 196 | 21 |
+| H2D copy | 31 | 9 |
+| Network | 14 | 16 |
+| Post-processing | 43 | 43 |
+| **Total** | **446** | **249** |
+
+Without folding, the frame is CPU-bound before the network does anything: the float conversion costs 14× the network, and float32 tiles quadruple the H2D bytes. Folding moves that work to the GPU for about 2 ms, and JPEG decoding becomes the largest stage. This is why folded engines are the main configuration (comparing networks behind a CPU bottleneck would hide their differences), and why `cpu_preprocess` and GPU decoding are reported as ablations. Inside the folded engine, the `preprocess` group is reported like any other layer group.
 
 - **Per frame**, with the bytes in memory and one frame at a time (20 warm-up, 100 measured): the six stages, separated by CUDA stream synchronization.
 - **Per run**: energy (VDD_IN at 10 Hz), idle power separately, peak RAM, temperatures, GPU clock.
@@ -453,14 +478,16 @@ The bottleneck is located at two levels, with the same engines:
 - **Order**: power modes are blocks (switching modes needs time to settle); within each mode and repeat, the order is randomized (seed 0).
 - **Reading the bottleneck**: the stage with the largest median; the sequential rate (1/sum of stages) and the pipeline bound (1/largest stage); inside the network, the largest layer group and the FP32 share; J per frame and J per person found; peak RAM against the 8 GB shared memory.
 - Latency uses the seed-0 engines. FP16 and INT8 accuracy is measured on the Jetson itself, with the same engines.
-- **Size**: 301 runs of 1–3 min plus cooling, ≈ 10–12 h, one night; layer profiles and `trtexec` rebuild checks ≈ 1 h.
+- **Size**: 315 runs of 1–3 min plus cooling, ≈ 10–12 h, one night; layer profiles and `trtexec` rebuild checks ≈ 1 h.
 
 ```bash
-.venv/bin/python -m sarbench.edge.trt_build --models configs/models.yaml --model yolo11s \
-    --onnx models/yolo11s_s0.onnx --precision fp16 --max-batch 8 --out engines/
-.venv/bin/python -m sarbench.edge.trt_build --models configs/models.yaml --model yolo11s --tag yolo11s_s0 \
-    --onnx models/yolo11s_s0_int8_qdq.onnx --precision int8 --max-batch 8 --out engines/
-.venv/bin/python -m sarbench.edge.trt_build --profile engines/yolo11s_s0_fp16_b8.engine --batch 1   # network-only latency
+.venv/bin/python -m sarbench.edge.trt_build --model yolo11s --tag yolo11s_s0_u8 \
+    --onnx models/yolo11s_s0_fp16_u8.onnx --precision fp16 --max-batch 8 --out engines/      # main
+.venv/bin/python -m sarbench.edge.trt_build --model yolo11s --tag yolo11s_s0_u8 \
+    --onnx models/yolo11s_s0_int8_u8.onnx --precision int8 --max-batch 8 --out engines/
+.venv/bin/python -m sarbench.edge.trt_build --model yolo11s --tag yolo11s_s0 \
+    --onnx models/yolo11s_s0_fp16.onnx --precision fp16 --max-batch 8 --out engines/         # cpu_preprocess ablation
+.venv/bin/python -m sarbench.edge.trt_build --profile engines/yolo11s_s0_u8_fp16_b8.engine --batch 1   # network-only latency
 .venv/bin/python -m sarbench.edge.layer_profile --engine engines/*_b8.engine --batch 1 8            # time per layer group
 sudo .venv/bin/python -m sarbench.edge.bench --plan configs/edge.yaml --run-all
 python -m sarbench.edge.claims --sizes runs/union/*/s0/model.size.json                               # size classes + latency claims
@@ -592,3 +619,6 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-21 | ARP settings (`arp_ignore 1`, `arp_announce 2`) on both machines and a MAC path check at every path switch | Both machines are on the router by cable and Wi-Fi; without this, test traffic can silently bypass the shaped interface |
 | 2026-12-21 | E2-J receivers: YOLO11s and D-FINE-S (comparison C1) | Size-matched CNN and transformer, instead of the RF-DETR-S placeholder |
 | 2026-12-21 | Training server: PyTorch ≥ 2.7 for CUDA ≥ 12.8, data copied from the Jetson and verified by sha256, preflight before the queue | The RTX 5070 needs `sm_120` kernels; copying `derived/` keeps the reported splits identical |
+| 2026-12-21 | Precision written into the ONNX (AutoCast FP16, ModelOpt INT8 with FP16 for non-quantized layers); `trt_build` checks it | TensorRT 11.4 on JetPack 7.2 is strongly typed and has no `--fp16`/`--int8` flags; one conversion path for every model keeps the precision comparison fair |
+| 2026-12-21 | Preprocessing folded into the engine (uint8 NHWC input) for all models; CPU preprocessing kept as the `cpu_preprocess` ablation | The smoke run showed CPU float conversion and normalization at ~196 ms per frame against ~14 ms of network; outputs are bit-identical |
+| 2026-12-21 | `numpy<2` on the Jetson; IPv4 preferred in `/etc/gai.conf` | numpy 2 breaks the JetPack OpenCV; the board has no IPv6 route |

@@ -78,6 +78,8 @@ class Pipeline:
         self.min_score, self.nms_iou, self.merge_iou, self.merge_metric = min_score, nms_iou, merge_iou, merge_metric
         self.max_det_tile, self.max_det, self.batch = max_det_tile, max_det, batch
         self.decode_fn = decode_jpeg_gpu if decoder == "gpu" else decode_jpeg_cpu
+        input_dtypes = getattr(runner, "dtypes", {})
+        self.uint8_input = input_dtypes.get(getattr(runner, "image_input", None)) == np.uint8
 
     def _normalise(self, batch_u8: np.ndarray) -> np.ndarray:
         tensor = batch_u8.transpose(0, 3, 1, 2).astype(np.float32) / 255.0
@@ -115,7 +117,8 @@ class Pipeline:
         scale = crops[0][2]
         batches = []
         for start in range(0, len(crops), self.batch):
-            batches.append(self._normalise(np.stack([crop[0] for crop in crops[start:start + self.batch]])))
+            stacked = np.stack([crop[0] for crop in crops[start:start + self.batch]])
+            batches.append(stacked if self.uint8_input else self._normalise(stacked))
         time_preprocessed = time.perf_counter()
         timings["preprocess_ms"] = (time_preprocessed - time_decoded) * 1e3
         raw_outputs, runner_times = [], {}

@@ -180,6 +180,15 @@ def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     onnx_path = export(job["model"], model_config, best, run_dir / "model.onnx")
     record["onnx"] = str(onnx_path)
     record["onnx_sha256"] = hashlib.sha256(onnx_path.read_bytes()).hexdigest()
+    from ..export.to_fp16 import convert
+    fp16_path = run_dir / "model_fp16.onnx"
+    record["onnx_fp16_precision"] = convert(onnx_path, fp16_path)["result"]
+    record["onnx_fp16"] = str(fp16_path)
+    import onnx
+    from ..export.fold_preprocess import fold
+    folded_path = run_dir / "model_fp16_u8.onnx"
+    onnx.save(fold(onnx.load(str(fp16_path)), model_config.get("normalize", "unit")), str(folded_path))
+    record["onnx_fp16_u8"] = str(folded_path)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     (run_dir / "DONE").write_text(json.dumps(record, indent=2))
     runs_csv = expand(config["runs_root"]) / "runs.csv"

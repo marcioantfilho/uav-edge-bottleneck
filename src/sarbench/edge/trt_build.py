@@ -39,16 +39,27 @@ def onnx_inputs(onnx_path: Path) -> dict[str, list]:
     return inputs
 
 
+def image_shape(dims: list, batch: int, input_size: int) -> str:
+    if dims[-1] == 3:
+        return f"{batch}x{input_size}x{input_size}x3"
+    return f"{batch}x3x{input_size}x{input_size}"
+
+
+def shapes_spec(inputs: dict, batch: int, input_size: int, orig_size_input: str | None) -> str:
+    image_input = next(name for name, dims in inputs.items() if len(dims) == 4)
+    spec = f"{image_input}:{image_shape(inputs[image_input], batch, input_size)}"
+    if orig_size_input and orig_size_input in inputs:
+        spec += f",{orig_size_input}:{batch}x2"
+    return spec
+
+
 def shape_args(inputs: dict, input_size: int, max_batch: int, orig_size_input: str | None) -> list[str]:
     image_input = next(name for name, dims in inputs.items() if len(dims) == 4)
     dynamic = isinstance(inputs[image_input][0], str) or inputs[image_input][0] in (0, -1)
     if not dynamic:
         return []
     def shape_spec(batch):
-        spec = f"{image_input}:{batch}x3x{input_size}x{input_size}"
-        if orig_size_input and orig_size_input in inputs:
-            spec += f",{orig_size_input}:{batch}x2"
-        return spec
+        return shapes_spec(inputs, batch, input_size, orig_size_input)
     return [f"--minShapes={shape_spec(1)}", f"--optShapes={shape_spec(max_batch)}", f"--maxShapes={shape_spec(max_batch)}"]
 
 
@@ -65,12 +76,12 @@ def build(args, spec: dict) -> dict:
            f"--timingCacheFile={out_dir / 'timing.cache'}", f"--exportLayerInfo={out_dir / (stem + '_layers.json')}",
            "--profilingVerbosity=detailed"]
     command += shape_args(inputs, spec["input_size"], args.max_batch, spec.get("orig_size_input"))
-    if args.precision == "fp16":
-        command.append("--fp16")
-    elif args.precision == "int8":
-        command += ["--int8", "--fp16"]
-    elif args.precision != "fp32":
-        raise SystemExit(f"unknown precision {args.precision}")
+    from ..export.to_fp16 import classify, precision_summary
+    onnx_precision = precision_summary(args.onnx)
+    if classify(onnx_precision) != args.precision:
+        raise SystemExit(f"STOP: {args.onnx} looks {classify(onnx_precision)}, not {args.precision}. TensorRT 11 builds strongly "
+                         "typed networks, so the precision comes from the ONNX: use sarbench.export.to_fp16 for fp16 and "
+                         "sarbench.export.quantize for int8 (README, section 5.3)")
     time_start = time.time()
     log = out_dir / f"{stem}_build.log"
     with open(log, "w") as handle:
@@ -81,17 +92,17 @@ def build(args, spec: dict) -> dict:
         raise SystemExit(f"STOP: trtexec failed ({completed.returncode}); see {log}")
     record = {"engine": str(engine), "engine_sha256": sha256(engine), "onnx": str(args.onnx),
            "onnx_sha256": sha256(args.onnx), "precision": args.precision, "max_batch": args.max_batch,
-           "build_s": round(time.time() - time_start, 1), "cmd": command, "inputs": inputs, "model": args.model}
+           "build_s": round(time.time() - time_start, 1), "cmd": command, "inputs": inputs, "model": args.model,
+           "onnx_precision": onnx_precision}
     (out_dir / f"{stem}.json").write_text(json.dumps(record, indent=2))
     return record
 
 
-def profile(engine: Path, batch: int, input_size: int, image_input: str, orig_size_input: str | None, iterations: int, out_path: Path) -> dict:
-    shapes = f"{image_input}:{batch}x3x{input_size}x{input_size}" + (f",{orig_size_input}:{batch}x2" if orig_size_input else "")
+def profile(engine: Path, batch: int, input_size: int, inputs: dict, orig_size_input: str | None, iterations: int, out_path: Path) -> dict:
+    shapes = shapes_spec(inputs, batch, input_size, orig_size_input)
     times = out_path.with_suffix(".times.json")
     command = [trtexec(), f"--loadEngine={engine}", f"--shapes={shapes}", f"--iterations={iterations}",
-           "--warmUp=2000", "--duration=0", "--useSpinWait", "--noDataTransfers", "--useCudaGraph",
-           f"--exportTimes={times}", "--percentile=50,95,99"]
+           "--warmUp=2000", "--duration=0", f"--exportTimes={times}", "--percentile=50,95,99"]
     completed = subprocess.run(command, capture_output=True, text=True)
     output = completed.stdout + completed.stderr
     out_path.with_suffix(".log").write_text(" ".join(command) + "\n" + output)
@@ -129,8 +140,7 @@ def main() -> int:
     if args.profile:
         meta = json.loads(args.profile.with_suffix(".json").read_text())
         spec = models_config[meta["model"]]
-        image_input = next(name for name, dims in meta["inputs"].items() if len(dims) == 4)
-        result = profile(args.profile, args.batch, spec["input_size"], image_input, spec.get("orig_size_input"), args.iters,
+        result = profile(args.profile, args.batch, spec["input_size"], meta["inputs"], spec.get("orig_size_input"), args.iters,
                       args.profile.with_name(args.profile.stem + f"_profile_b{args.batch}.json"))
     else:
         if not (args.model and args.onnx):

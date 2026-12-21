@@ -38,6 +38,19 @@ class TestLayerProfile(unittest.TestCase):
         self.assertEqual(result["largest_group"], "backbone")
         self.assertIsNone(backbone_rule_match(rules, "/model.12/cv1/Conv"))
 
+    def test_fused_layers_use_onnx_origin(self):
+        entries = [{"name": "__myl_CastTranMulCast_myl0_1", "averageMs": 1.0},
+                   {"name": "__myl_MatMulSoftMaxMatMul_myl3_7", "averageMs": 3.0}]
+        info = {"Layers": [{"Name": "__myl_CastTranMulCast_myl0_1", "Outputs": [{"Datatype": "Half"}],
+                            "Metadata": "[ONNX Layer: /sar_preprocess/Cast]\x1f[ONNX Layer: /model.0/Cast]"},
+                           {"Name": "__myl_MatMulSoftMaxMatMul_myl3_7", "Outputs": [{"Datatype": "Float"}],
+                            "Metadata": "[ONNX Layer: /model/decoder/layers.0/self_attn/MatMul]"}]}
+        result = group_profile(entries, [("head_decoder", "/decoder/"), ("backbone", "/backbone/")], info)
+        self.assertAlmostEqual(result["groups"]["preprocess"]["ms"], 1.0)
+        self.assertAlmostEqual(result["groups"]["head_decoder"]["ms"], 3.0)
+        self.assertEqual(result["unassigned_share"], 0.0)
+        self.assertAlmostEqual(result["fp32_share"], 0.75)
+
     def test_unassigned(self):
         result = group_profile([{"name": "mystery", "timeMs": 4.0, "count": 2}], [("backbone", "/backbone/")])
         self.assertEqual(result["unassigned_share"], 1.0)

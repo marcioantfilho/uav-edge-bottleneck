@@ -6,9 +6,10 @@ import re
 import subprocess
 from pathlib import Path
 
-from .trt_build import trtexec
+from .trt_build import shapes_spec, trtexec
 
 REFORMAT_RULE = ("reformat", r"[Rr]eformat|CopyNode|Reformatter")
+PREPROCESS_RULE = ("preprocess", r"/sar_preprocess/")
 FP32_TYPES = {"Float", "FP32", "kFLOAT", "float32"}
 
 
@@ -34,13 +35,15 @@ def per_inference_ms(entry: dict) -> float:
     return float(entry.get("timeMs", 0.0)) / max(1, int(entry.get("count", 1)))
 
 
-def output_types(layer_info: dict | None) -> dict[str, set[str]]:
-    types = {}
+def layer_details(layer_info: dict | None) -> dict[str, dict]:
+    details = {}
     for layer in (layer_info or {}).get("Layers", []):
         if not isinstance(layer, dict):
             continue
-        types[layer.get("Name", "")] = {str(output.get("Format/Datatype", "")) for output in layer.get("Outputs", [])}
-    return types
+        outputs = layer.get("Outputs", [])
+        datatypes = {str(output.get("Datatype", output.get("Format/Datatype", ""))) for output in outputs if isinstance(output, dict)}
+        details[layer.get("Name", "")] = {"datatypes": datatypes, "origin": str(layer.get("Metadata", ""))}
+    return details
 
 
 def is_fp32(datatypes: set[str]) -> bool:
@@ -48,8 +51,8 @@ def is_fp32(datatypes: set[str]) -> bool:
 
 
 def group_profile(entries: list[dict], rules: list[tuple[str, str]], layer_info: dict | None = None) -> dict:
-    rules = [REFORMAT_RULE] + list(rules)
-    datatypes = output_types(layer_info)
+    rules = [REFORMAT_RULE, PREPROCESS_RULE] + list(rules)
+    details = layer_details(layer_info)
     groups: dict[str, dict] = {}
     total_ms = mixed_ms = fp32_ms = 0.0
     for entry in entries:
@@ -57,11 +60,12 @@ def group_profile(entries: list[dict], rules: list[tuple[str, str]], layer_info:
         if name is None:
             continue
         layer_ms = per_inference_ms(entry)
-        found = matching_groups(name, rules)
+        detail = details.get(name, {})
+        found = matching_groups(name + " " + detail.get("origin", ""), rules)
         group = found[0] if found else "unassigned"
-        if len(set(found) - {"reformat"}) > 1:
+        if len(set(found) - {"reformat", "preprocess"}) > 1:
             mixed_ms += layer_ms
-        if name in datatypes and is_fp32(datatypes[name]):
+        if is_fp32(detail.get("datatypes", set())):
             fp32_ms += layer_ms
         bucket = groups.setdefault(group, {"ms": 0.0, "layers": 0})
         bucket["ms"] += layer_ms
@@ -72,30 +76,29 @@ def group_profile(entries: list[dict], rules: list[tuple[str, str]], layer_info:
     share = (lambda value: value / total_ms if total_ms else None)
     return {"total_ms": total_ms, "groups": groups,
             "unassigned_share": share(groups.get("unassigned", {}).get("ms", 0.0)),
-            "mixed_share": share(mixed_ms), "fp32_share": share(fp32_ms) if datatypes else None,
+            "mixed_share": share(mixed_ms), "fp32_share": share(fp32_ms) if details else None,
             "largest_group": max(groups, key=lambda group: groups[group]["ms"]) if groups else None}
 
 
 def load_rules(meta: dict, model_config: dict) -> list[tuple[str, str]]:
-    sidecar = Path(meta["onnx"]).with_suffix(".groups.json")
-    if sidecar.exists():
-        return [tuple(rule) for rule in json.loads(sidecar.read_text())["rules"]]
+    onnx_path = Path(meta["onnx"])
+    sidecar = onnx_path.with_suffix(".groups.json")
+    for candidate in (sidecar, onnx_path.parent / "model.groups.json"):
+        if candidate.exists():
+            return [tuple(rule) for rule in json.loads(candidate.read_text())["rules"]]
     if "layer_groups" in model_config:
         return [(group, pattern) for group, pattern in model_config["layer_groups"].items()]
     raise SystemExit(f"STOP: no layer groups for {meta['model']} ({sidecar} missing and no layer_groups in models.yaml)")
 
 
 def profile_layers(engine: Path, meta: dict, model_config: dict, batch: int, iterations: int) -> dict:
-    image_input = next(name for name, dims in meta["inputs"].items() if len(dims) == 4)
-    orig_size_input = model_config.get("orig_size_input")
-    size = model_config["input_size"]
-    shapes = f"{image_input}:{batch}x3x{size}x{size}" + (f",{orig_size_input}:{batch}x2" if orig_size_input else "")
+    shapes = shapes_spec(meta["inputs"], batch, model_config["input_size"], model_config.get("orig_size_input"))
     stem = engine.with_name(f"{engine.stem}_layers_b{batch}")
     profile_path, info_path = stem.with_suffix(".profile.json"), stem.with_suffix(".info.json")
     if stem.with_suffix(".json").exists():
         raise SystemExit(f"STOP: {stem.with_suffix('.json')} exists")
     command = [trtexec(), f"--loadEngine={engine}", f"--shapes={shapes}", f"--iterations={iterations}", "--warmUp=2000",
-               "--duration=0", "--useSpinWait", "--noDataTransfers", "--dumpProfile", "--separateProfileRun",
+               "--duration=0", "--dumpProfile",
                f"--exportProfile={profile_path}", f"--exportLayerInfo={info_path}", "--profilingVerbosity=detailed"]
     completed = subprocess.run(command, capture_output=True, text=True)
     stem.with_suffix(".log").write_text(" ".join(command) + "\n" + completed.stdout + completed.stderr)
