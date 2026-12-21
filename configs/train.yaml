@@ -1,0 +1,42 @@
+tile: 640
+sets_root: $SAR_DATA/sets
+runs_root: $SAR_RUNS
+
+defaults:
+  epochs: 80
+  batch: 16
+  workers: 8
+  cache: disk
+  close_mosaic: 10
+  patience: 1000
+  amp: true
+  device: 0
+  max_det: 1000
+
+jobs:
+  - tier: A
+    sets: [union]
+    models: [yolov8s, yolo11s, yolo26s, rtdetr_l, dfine_s, rfdetr_s, frcnn_r50]
+    seeds: [0, 1, 2]
+  - tier: X
+    sets: [visdrone, tinyperson, heridal, sard]
+    models: [yolo11s, rfdetr_s, frcnn_r50]
+    seeds: [0]
+  - tier: B
+    sets: [union]
+    models: [yolo12s, deimv2_s]
+    seeds: [0]
+  - tier: X2
+    sets: [visdrone, tinyperson, heridal, sard]
+    models: [yolo11s, rfdetr_s, frcnn_r50]
+    seeds: [1, 2]
+  - tier: S
+    sets: [union]
+    models: [yolo11s, rfdetr_s, frcnn_r50]
+    seeds: [3, 4]
+
+estimates_gpu_h:
+  reference_gpu: "RTX 5070 12 GB (the server of the RK3588 study)"
+  per_model_union: {yolov8s: 4, yolo11s: 4, yolo26s: 4.5, yolo12s: 5, rtdetr_l: 8, dfine_s: 6,
+                    deimv2_s: 7, rfdetr_s: 7, frcnn_r50: 6}
+  set_scale: {union: 1.0, visdrone: 0.4, tinyperson: 0.25, heridal: 0.2, sard: 0.15}

@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+from typing import Iterable, Sequence
+
+from ..boxes import SIZE_BUCKETS
+from .matching import FP, TP, ImageRecord
+
+
+def _sorted_detections(records: Iterable[ImageRecord]) -> list[tuple[float, int]]:
+    detections = [detection for record in records for detection in record.detections if detection[1] != -1]
+    detections.sort(key=lambda detection: -detection[0])
+    return detections
+
+
+def count_ground_truths(records: Iterable[ImageRecord]) -> int:
+    return sum(len(record.ground_truths) for record in records)
+
+
+def average_precision(records: Sequence[ImageRecord]) -> float | None:
+    n_positive = count_ground_truths(records)
+    if n_positive == 0:
+        return None
+    detections = _sorted_detections(records)
+    true_pos = false_pos = 0
+    recalls, precisions = [], []
+    for _, kind in detections:
+        if kind == TP:
+            true_pos += 1
+        else:
+            false_pos += 1
+        recalls.append(true_pos / n_positive)
+        precisions.append(true_pos / (true_pos + false_pos))
+    for index in range(len(precisions) - 2, -1, -1):
+        if precisions[index] < precisions[index + 1]:
+            precisions[index] = precisions[index + 1]
+    total, cursor = 0.0, 0
+    for step in range(101):
+        recall_level = step / 100
+        while cursor < len(recalls) and recalls[cursor] < recall_level:
+            cursor += 1
+        total += precisions[cursor] if cursor < len(recalls) else 0.0
+    return total / 101
+
+
+def at_threshold(records: Sequence[ImageRecord], threshold: float) -> dict:
+    true_pos = sum(1 for record in records for score, kind in record.detections if kind == TP and score >= threshold)
+    false_pos = sum(1 for record in records for score, kind in record.detections if kind == FP and score >= threshold)
+    n_positive = count_ground_truths(records)
+    found = sum(1 for record in records for match_score, _ in record.ground_truths if match_score >= threshold and match_score >= 0)
+    assert found == true_pos, "every TP detection matches exactly one ground-truth box"
+    recall = true_pos / n_positive if n_positive else None
+    precision = true_pos / (true_pos + false_pos) if true_pos + false_pos else None
+    f1 = (2 * recall * precision / (recall + precision)
+          if recall is not None and precision and recall + precision > 0 else 0.0)
+    buckets = {}
+    for name, _, _ in SIZE_BUCKETS:
+        bucket_scores = [match_score for record in records for match_score, bucket in record.ground_truths if bucket == name]
+        buckets[name] = {"n": len(bucket_scores),
+                         "recall": (sum(1 for match_score in bucket_scores if match_score >= threshold and match_score >= 0) / len(bucket_scores)) if bucket_scores else None}
+    n_images = len(records)
+    return {"threshold": threshold, "n_images": n_images, "n_gt": n_positive, "tp": true_pos, "fp": false_pos,
+            "recall": recall, "precision": precision, "f1": f1,
+            "fa_per_frame": false_pos / n_images if n_images else None,
+            "frames_with_fa": sum(1 for record in records if any(kind == FP and score >= threshold for score, kind in record.detections)) / n_images
+            if n_images else None,
+            "recall_by_size": buckets}
+
+
+def _candidates(records: Sequence[ImageRecord]) -> list[float]:
+    return sorted({score for record in records for score, kind in record.detections if kind != -1}, reverse=True)
+
+
+def threshold_max_f1(records: Sequence[ImageRecord]) -> float:
+    n_positive = count_ground_truths(records)
+    detections = _sorted_detections(records)
+    best_threshold, best_f1 = 1.0, -1.0
+    true_pos = false_pos = 0
+    index = 0
+    while index < len(detections):
+        score = detections[index][0]
+        while index < len(detections) and detections[index][0] == score:
+            true_pos += detections[index][1] == TP
+            false_pos += detections[index][1] == FP
+            index += 1
+        if n_positive == 0:
+            break
+        recall, precision = true_pos / n_positive, true_pos / (true_pos + false_pos)
+        f1 = 2 * recall * precision / (recall + precision) if recall + precision > 0 else 0.0
+        if f1 > best_f1:
+            best_threshold, best_f1 = score, f1
+    return best_threshold
+
+
+def threshold_for_fa(records: Sequence[ImageRecord], target_fa_per_frame: float) -> float:
+    n_images = len(records)
+    detections = _sorted_detections(records)
+    best_threshold = float("inf")
+    false_pos = 0
+    index = 0
+    while index < len(detections):
+        score = detections[index][0]
+        while index < len(detections) and detections[index][0] == score:
+            false_pos += detections[index][1] == FP
+            index += 1
+        if false_pos / n_images <= target_fa_per_frame:
+            best_threshold = score
+        else:
+            break
+    return best_threshold

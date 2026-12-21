@@ -1,0 +1,72 @@
+derived_root: $SAR_DATA/derived
+tiles_root: $SAR_DATA/tiles
+sets_root: $SAR_DATA/sets
+split_seed: 0
+
+training_tiles:
+  tile: 640
+  overlap: 128
+  min_visible: 0.5
+  empty_ratio: 0.5
+  jpeg_quality: 95
+
+datasets:
+  visdrone:
+    converter: visdrone
+    root: $SAR_DATA/raw/visdrone
+    split_policy: official
+    near_duplicates: true
+    max_positive_tiles: {train: 6000}
+
+  tinyperson:
+    converter: tinyperson
+    root: $SAR_DATA/raw/tinyperson/tiny_set
+    annotation_files: {train: annotations/tiny_set_train.json, test: annotations/tiny_set_test.json}
+    image_dirs: {train: train, test: test}
+    person_categories: [sea_person, earth_person]
+    split_policy: official_carve_val
+    val_fraction: 0.15
+    near_duplicates: true
+
+  heridal:
+    converter: heridal
+    root: $SAR_DATA/raw/heridal/extracted/heridal_keras_retinanet_voc
+    image_dir: JPEGImages
+    person_names: [person, human, people]
+    skip_unlabeled: true
+    group_regex: "^(?:train|test)_([A-Za-z]+)_"
+    group_aliases: {}
+    split_policy: group
+    fractions: {train: 0.7, val: 0.1, test: 0.2}
+    near_duplicates: true
+    near_max_hamming: 6
+
+  sard:
+    converter: sard
+    root: $SAR_DATA/raw/sard/extracted/SARD
+    person_names: [stands, seated, laying_down, not_defined, walking, running,
+                   standing, sitting, lying, "not defined", person, human]
+    skip_unlabeled: true
+    split_policy: group
+    fractions: {train: 0.7, val: 0.1, test: 0.2}
+    near_duplicates: true
+    near_max_hamming: 10
+    near_window: 50
+
+  seadronessee:
+    converter: seadronessee
+    root: $SAR_DATA/raw/seadronessee
+    annotation_files: {train: annotations/instances_train.json, val: annotations/instances_val.json}
+    image_dirs: {train: images/train, val: images/val}
+    split_map: {train: train, val: test}
+    person_categories: [swimmer]
+    ignore_categories: [ignored]
+    split_policy: official_carve_val
+    val_fraction: 0.15
+
+training_sets:
+  union: [visdrone, tinyperson, heridal, sard]
+  visdrone: [visdrone]
+  tinyperson: [tinyperson]
+  heridal: [heridal]
+  sard: [sard]

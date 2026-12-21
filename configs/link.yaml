@@ -1,0 +1,43 @@
+board:
+  ssh: root@192.168.250.2
+  ip: 192.168.250.2
+  port: 5600
+  iperf_port: 5201
+  repo: /opt/sar-edge-jetson
+  python: /opt/sar-edge-jetson/.venv/bin/python
+  link_if: enP8p1s0
+  out_dir: /opt/sar-edge-jetson/results/link/edge
+  log_dir: /var/log/sarbench
+
+laptop:
+  payload_dir: payloads
+  out_dir: results/link
+  profiles: {cable: sar-wired, wifi: sar-wifi}
+
+seed: 0
+d8_max_change: 0.20
+warmup: 10
+closed_frames: 60
+open_duration_s: 300
+max_tries: 3
+
+conditions:
+  - {name: C0, kind: real, medium: cable}
+  - {name: W0, kind: real, medium: wifi}
+  - {name: N2, kind: emulated, rate_mbit: 2}
+  - {name: N5, kind: emulated, rate_mbit: 5}
+  - {name: N10, kind: emulated, rate_mbit: 10}
+  - {name: N20, kind: emulated, rate_mbit: 20}
+  - {name: N50, kind: emulated, rate_mbit: 50}
+
+payloads: [heridal_native_orig, heridal_s50_q85]
+
+receivers:
+  - {model: yolo11s, engine: engines/yolo11s_s0_fp16_b8.engine, strategy: "tile:640:128", batch: 8}
+  - {model: rfdetr_s, engine: engines/rfdetr_s_s0_fp16_b8.engine, strategy: "tile:640:128", batch: 8}
+
+open_loop:
+  cases: [{altitude_m: 50, speed_mps: 10}, {altitude_m: 30, speed_mps: 10}]
+  overload_factor: 1.5
+  conditions: [C0, N10]
+blocks: 3

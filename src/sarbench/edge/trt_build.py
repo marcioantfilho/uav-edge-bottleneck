@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+TRTEXEC_FALLBACK = "/usr/src/tensorrt/bin/trtexec"
+
+
+def trtexec() -> str:
+    executable = shutil.which("trtexec") or (TRTEXEC_FALLBACK if Path(TRTEXEC_FALLBACK).exists() else None)
+    if not executable:
+        raise SystemExit("STOP: trtexec not found (JetPack's TensorRT samples package?)")
+    return executable
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def onnx_inputs(onnx_path: Path) -> dict[str, list]:
+    import onnx
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    initializer_names = {tensor.name for tensor in model.graph.initializer}
+    inputs = {}
+    for tensor in model.graph.input:
+        if tensor.name in initializer_names:
+            continue
+        inputs[tensor.name] = [dim.dim_param or dim.dim_value for dim in tensor.type.tensor_type.shape.dim]
+    return inputs
+
+
+def shape_args(inputs: dict, input_size: int, max_batch: int, orig_size_input: str | None) -> list[str]:
+    image_input = next(name for name, dims in inputs.items() if len(dims) == 4)
+    dynamic = isinstance(inputs[image_input][0], str) or inputs[image_input][0] in (0, -1)
+    if not dynamic:
+        return []
+    def shape_spec(batch):
+        spec = f"{image_input}:{batch}x3x{input_size}x{input_size}"
+        if orig_size_input and orig_size_input in inputs:
+            spec += f",{orig_size_input}:{batch}x2"
+        return spec
+    return [f"--minShapes={shape_spec(1)}", f"--optShapes={shape_spec(max_batch)}", f"--maxShapes={shape_spec(max_batch)}"]
+
+
+def build(args, spec: dict) -> dict:
+    out_dir = args.out
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{args.tag or args.onnx.stem}_{args.precision}_b{args.max_batch}"
+    engine = out_dir / f"{stem}.engine"
+    if engine.exists():
+        raise SystemExit(f"STOP: {engine} exists")
+    inputs = onnx_inputs(args.onnx)
+    command = [trtexec(), f"--onnx={args.onnx}", f"--saveEngine={engine}", "--skipInference",
+           f"--memPoolSize=workspace:{args.workspace_mib}M", f"--builderOptimizationLevel={args.opt_level}",
+           f"--timingCacheFile={out_dir / 'timing.cache'}", f"--exportLayerInfo={out_dir / (stem + '_layers.json')}",
+           "--profilingVerbosity=detailed"]
+    command += shape_args(inputs, spec["input_size"], args.max_batch, spec.get("orig_size_input"))
+    if args.precision == "fp16":
+        command.append("--fp16")
+    elif args.precision == "int8":
+        command += ["--int8", "--fp16"]
+    elif args.precision != "fp32":
+        raise SystemExit(f"unknown precision {args.precision}")
+    time_start = time.time()
+    log = out_dir / f"{stem}_build.log"
+    with open(log, "w") as handle:
+        handle.write(" ".join(command) + "\n")
+        handle.flush()
+        completed = subprocess.run(command, stdout=handle, stderr=subprocess.STDOUT)
+    if completed.returncode != 0 or not engine.exists():
+        raise SystemExit(f"STOP: trtexec failed ({completed.returncode}); see {log}")
+    record = {"engine": str(engine), "engine_sha256": sha256(engine), "onnx": str(args.onnx),
+           "onnx_sha256": sha256(args.onnx), "precision": args.precision, "max_batch": args.max_batch,
+           "build_s": round(time.time() - time_start, 1), "cmd": command, "inputs": inputs, "model": args.model}
+    (out_dir / f"{stem}.json").write_text(json.dumps(record, indent=2))
+    return record
+
+
+def profile(engine: Path, batch: int, input_size: int, image_input: str, orig_size_input: str | None, iterations: int, out_path: Path) -> dict:
+    shapes = f"{image_input}:{batch}x3x{input_size}x{input_size}" + (f",{orig_size_input}:{batch}x2" if orig_size_input else "")
+    times = out_path.with_suffix(".times.json")
+    command = [trtexec(), f"--loadEngine={engine}", f"--shapes={shapes}", f"--iterations={iterations}",
+           "--warmUp=2000", "--duration=0", "--useSpinWait", "--noDataTransfers", "--useCudaGraph",
+           f"--exportTimes={times}", "--percentile=50,95,99"]
+    completed = subprocess.run(command, capture_output=True, text=True)
+    output = completed.stdout + completed.stderr
+    out_path.with_suffix(".log").write_text(" ".join(command) + "\n" + output)
+    result = {"engine": str(engine), "batch": batch, "cmd": command, "ok": completed.returncode == 0}
+    match = re.search(r"GPU Compute Time: min = ([\d.]+) ms, max = ([\d.]+) ms, mean = ([\d.]+) ms, "
+                  r"median = ([\d.]+) ms(?:, percentile\(50%\) = [\d.]+ ms)?, percentile\(95%\) = ([\d.]+) ms, "
+                  r"percentile\(99%\) = ([\d.]+) ms", output)
+    if match:
+        result["gpu_compute_ms"] = dict(zip(["min", "max", "mean", "median", "p95", "p99"], map(float, match.groups())))
+    match = re.search(r"Throughput: ([\d.]+) qps", output)
+    if match:
+        result["throughput_qps"] = float(match.group(1))
+        result["images_per_s"] = float(match.group(1)) * batch
+    out_path.write_text(json.dumps(result, indent=2))
+    return result
+
+
+def main() -> int:
+    import yaml
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--models", type=Path, default=Path("configs/models.yaml"))
+    parser.add_argument("--model")
+    parser.add_argument("--onnx", type=Path)
+    parser.add_argument("--precision", choices=["fp32", "fp16", "int8"], default="fp16")
+    parser.add_argument("--max-batch", type=int, default=1)
+    parser.add_argument("--workspace-mib", type=int, default=2048)
+    parser.add_argument("--opt-level", type=int, default=3)
+    parser.add_argument("--tag", help="engine file stem (default: ONNX stem)")
+    parser.add_argument("--out", type=Path, default=Path("engines"))
+    parser.add_argument("--profile", type=Path, help="engine to profile instead of building")
+    parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--iters", type=int, default=1000)
+    args = parser.parse_args()
+    models_config = yaml.safe_load(args.models.read_text())["models"]
+    if args.profile:
+        meta = json.loads(args.profile.with_suffix(".json").read_text())
+        spec = models_config[meta["model"]]
+        image_input = next(name for name, dims in meta["inputs"].items() if len(dims) == 4)
+        result = profile(args.profile, args.batch, spec["input_size"], image_input, spec.get("orig_size_input"), args.iters,
+                      args.profile.with_name(args.profile.stem + f"_profile_b{args.batch}.json"))
+    else:
+        if not (args.model and args.onnx):
+            parser.error("--model and --onnx are needed to build")
+        result = build(args, models_config[args.model])
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

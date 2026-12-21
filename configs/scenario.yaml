@@ -1,0 +1,15 @@
+camera:
+  width_px: 4000
+  height_px: 3000
+  dfov_deg: 84
+
+flight:
+  altitudes_m: [30, 50, 80, 120]
+  speeds_mps: [5, 10]
+  overlaps: [0.2]
+
+person_width_m: 0.5
+
+frame_bytes:
+  native_4000x3000_q85: 4500000
+  half_2000x1500_q85: 1200000

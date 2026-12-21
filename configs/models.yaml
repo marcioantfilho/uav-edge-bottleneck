@@ -1,0 +1,91 @@
+postprocess:
+  nms_iou: 0.6
+  merge_iou: 0.5
+  merge_metric: iou
+  max_det_tile: 300
+  max_det: 1000
+
+models:
+  yolov8s:
+    family: yolo-cnn
+    framework: ultralytics
+    weights: yolov8s.pt
+    input_size: 640
+    layout: yolo_raw
+    max_batch: 8
+  yolo11s:
+    family: yolo-cnn
+    framework: ultralytics
+    weights: yolo11s.pt
+    input_size: 640
+    layout: yolo_raw
+    max_batch: 8
+  yolo26s:
+    family: yolo-cnn-nmsfree
+    framework: ultralytics
+    weights: yolo26s.pt
+    input_size: 640
+    layout: yolo_auto
+    export_nms: false
+    max_batch: 8
+  yolo12s:
+    family: yolo-attention
+    framework: ultralytics
+    weights: yolo12s.pt
+    input_size: 640
+    layout: yolo_raw
+    max_batch: 8
+
+  rtdetr_l:
+    family: detr
+    framework: ultralytics
+    class: RTDETR
+    weights: rtdetr-l.pt
+    input_size: 640
+    layout: detr_norm
+    max_batch: 8
+    train: {optimizer: AdamW, lr0: 0.0001, batch: 8, epochs: 72, warmup_epochs: 2}
+  dfine_s:
+    family: detr
+    framework: dfine
+    repo_dir: $SAR_CODE/D-FINE
+    base_config: configs/dfine/dfine_hgnetv2_s_coco.yml
+    weights: $SAR_CODE/weights/dfine_s_coco.pth
+    input_size: 640
+    layout: detr_post
+    orig_size_input: orig_target_sizes
+    max_batch: 8
+    train: {epochs: 72, batch: 8}
+  rfdetr_s:
+    family: detr-dinov2
+    framework: rfdetr
+    class: RFDETRSmall
+    input_size: 640
+    layout: detr_norm
+    normalize: imagenet
+    person_class: 0
+    nc_logits: true
+    max_batch: 8
+    train: {epochs: 50, batch_size: 8, grad_accum_steps: 2, lr: 0.0001}
+  deimv2_s:
+    family: detr-dinov3
+    framework: dfine
+    repo_dir: $SAR_CODE/DEIMv2
+    base_config: configs/deimv2/deimv2_dinov3_s_coco.yml
+    weights: $SAR_CODE/weights/deimv2_dinov3_s_coco.pth
+    input_size: 640
+    layout: detr_post
+    normalize: imagenet
+    orig_size_input: orig_target_sizes
+    max_batch: 8
+    train: {epochs: 60, batch: 8}
+
+  frcnn_r50:
+    family: two-stage
+    framework: torchvision
+    input_size: 640
+    layout: tv_post
+    person_class: 1
+    max_batch: 1
+    max_det: 300
+    train: {epochs: 24, batch: 8}

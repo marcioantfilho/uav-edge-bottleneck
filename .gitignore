@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+results/
+runs/
+engines/
+models/
+preds/
+payloads/
+*.onnx
+*.engine
+*.pt
+*.pth
+*.cache

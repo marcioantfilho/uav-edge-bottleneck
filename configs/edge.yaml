@@ -1,0 +1,32 @@
+seed: 0
+out_dir: results/edge
+conf: 0.001
+warmup: 20
+frames_per_run: 100
+tegrastats_ms: 100
+idle_s: 60
+cool_to: 50.0
+cool_timeout_s: 1200
+
+power_modes: [MAXN_SUPER, 15W]
+
+framesets:
+  - {name: heridal4k, annotations: $SAR_DATA/derived/heridal/test.json, images_root: $SAR_DATA/raw/heridal, frame_count: 40}
+  - {name: visdrone, annotations: $SAR_DATA/derived/visdrone/test.json, images_root: $SAR_DATA/raw/visdrone, frame_count: 40}
+
+engines:
+
+campaigns:
+  - name: main
+    engines: []
+    framesets: [heridal4k, visdrone]
+    strategies: ["tile:640:128"]
+    batches: [1, 8]
+    decoders: [cpu]
+  - name: ablation
+    power_modes: [MAXN_SUPER]
+    engines: []
+    framesets: [heridal4k]
+    strategies: ["tile:640:128", "tile:640:64", "resize:640"]
+    batches: [8]
+    decoders: [cpu, gpu]

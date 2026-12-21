@@ -1,0 +1,473 @@
+# uav-edge-bottleneck
+
+Person detection for drone search and rescue, from the drone to the edge (Jetson Orin Nano Super): which detector finds small people, where the bottleneck sits on the board, and when the link becomes the limit. A measurement study for SBRC 2027.
+
+This README is the study protocol. Every change made after the configurations are frozen goes to the [Decision log](#13-decision-log), with date and reason.
+
+**Contents**
+1. [Questions](#1-questions)
+2. [Reference scenario](#2-reference-scenario)
+3. [Where each part runs](#3-where-each-part-runs)
+4. [Data](#4-data)
+5. [Models](#5-models)
+6. [Training](#6-training)
+7. [Accuracy evaluation](#7-accuracy-evaluation)
+8. [E1-J: bottleneck on the Jetson](#8-e1-j-bottleneck-on-the-jetson)
+9. [E2-J: drone → edge link](#9-e2-j-drone--edge-link)
+10. [Threats to validity](#10-threats-to-validity)
+11. [Schedule](#11-schedule)
+12. [Repository layout and tests](#12-repository-layout-and-tests)
+13. [Decision log](#13-decision-log)
+
+## 1. Questions
+
+In drone search and rescue, missing a person costs far more than a false alarm, and time matters: the chance of a good outcome drops as the search drags on.
+
+- **Q1. Who finds small people?** Across detector families (one-stage YOLO/CNN, DETR-line transformers and two-stage CNNs), which one finds the most people at an acceptable false-alarm rate, on the data it was trained on and on data it has never seen (cross-dataset evaluation)?
+- **Q2. Where is the bottleneck at the edge?** On the Jetson Orin Nano Super, in which stage do the time and energy of one search frame (4000×3000 split into tiles) concentrate: decoding, tiling, copying, the neural network or post-processing? Does that change with the model family, the precision (FP16/INT8), the tile batch and the power mode?
+- **Q3. Link or compute?** With the laptop acting as the drone and the Jetson as the edge, below what throughput does the system stop keeping pace with the capture rate set by the flight geometry? How much is gained by sending fewer bytes in exchange for accuracy?
+
+## 2. Reference scenario
+
+The scenario follows the 2026 literature: area search with a downward-facing camera, as in HERIDAL and SARD (Venkat & Anjali, *Aerial Person Detection under Edge Constraints*, arXiv 2611.20127; Vinaykumar & Kamasani, *AegisBench*, arXiv 2611.00077).
+
+- **Camera**: 12 MP (4000×3000), 4:3, 84° diagonal FOV (24 mm-equivalent lens, the one on small drones used by search teams).
+- **Altitudes**: 30 to 120 m (the ceiling of small-drone rules: ANAC/DECEA, FAA Part 107). Venkat & Anjali flew from 9 to 117 m.
+- **Speeds**: 5 and 10 m/s, with 20% overlap between frames, enough for a person cut at the edge to appear whole in the next frame.
+- **Per-frame deadline**: `D = (1 − overlap) × ground footprint along the track ÷ speed`. If the system takes longer than D per frame, the queue grows and the search falls behind the drone. From this follow the required throughput `B = 8P / D` for a frame of P bytes and the size of a person in pixels.
+
+| Altitude | Speed | GSD | Person (0.5 m) | D | Throughput for 4.5 MB | Throughput for 1.2 MB |
+|---|---|---|---|---|---|---|
+| 30 m | 10 m/s | 1.08 cm/px | 46 px | 2.6 s | 13.9 Mbit/s | 3.7 Mbit/s |
+| 50 m | 10 m/s | 1.80 cm/px | 28 px | 4.3 s | 8.3 Mbit/s | 2.2 Mbit/s |
+| 80 m | 10 m/s | 2.88 cm/px | 17 px | 6.9 s | 5.2 Mbit/s | 1.4 Mbit/s |
+| 120 m | 10 m/s | 4.32 cm/px | 12 px | 10.4 s | 3.5 Mbit/s | 0.9 Mbit/s |
+
+The required throughput falls within the range of real drone wireless links (a few to tens of Mbit/s). That is why Q3 is a networking question and not a detail.
+
+```bash
+PYTHONPATH=src python3 -m sarbench.scenario --config configs/scenario.yaml   # table of all cases
+```
+
+## 3. Where each part runs
+
+| Machine | Role | Setup |
+|---|---|---|
+| Server with a dedicated GPU (RTX 5070) | prepare data, train, export ONNX/INT8, evaluate accuracy | `requirements/train.txt` |
+| Jetson Orin Nano Super (8 GB, NVMe, fan) | TensorRT engines, E1-J (latency, energy), E2-J receiver | `scripts/jetson_setup.sh` |
+| Laptop | the "drone" of E2-J: sender and orchestration over SSH | `scripts/laptop_setup.sh` |
+
+On every machine, `$SAR_DATA` points to the data folder, with the raw datasets in `$SAR_DATA/raw/<dataset>`.
+
+## 4. Data
+
+### 4.1 Datasets
+
+| Dataset | Why it is included | Resolution | Split used |
+|---|---|---|---|
+| **HERIDAL** | Mountain search; the reference SAR dataset | 4000×3000 | By **location**, after removing duplicates. In the Zenodo release, 66 of the 103 test images are identical to training images (Venkat & Anjali 2026) |
+| **SARD** | People acting as victims (lying, sitting) | 1920×1080 | By **video sequence** (chains of near-identical frames) |
+| **TinyPerson** | Extremely small people (beach and sea), with "ignore" regions | 1280×720 to 3840×2160 | Official train and test; validation carved out of train by video |
+| **VisDrone2019-DET** | The most cited drone dataset; continuity with the previous study | ~1360×765 to 2000×1500 | Official (train / val / test-dev) |
+
+SeaDronesSee (sea rescue) is an optional fifth dataset, switched off; the official test labels are not public, so the official val would become the test.
+
+### 4.2 Files obtained
+
+Working copy on the Jetson in `~/sar_data/raw/` (NVMe), downloaded on 2026-12-21. The raw data is not redistributed; the hashes let anyone check that the same files were used.
+
+| Dataset | File | Source | Size | SHA-256 |
+|---|---|---|---|---|
+| HERIDAL | `heridal_keras_retinanet_voc.zip` | Zenodo 5662351 (CC BY 3.0); published MD5 `c2b625ae986898a870b9d8a907aefe45` checked | 8,311,735,812 B | `63ea51b29d67f9b95cc600674c6ccfa719688594404b5311a9164fb41a0448a3` |
+| SARD | `SARD-fixed.zip` | Zenodo 24034563, the authors' deposit (CC BY 4.0), the same file as on IEEE DataPort (DOI 10.21227/ahxm-k331); published MD5 `e616c023adaa5551153b1a8463a585ac` checked | 4,757,853,954 B | `1952648fd40ffd3fd1ada455526250fba89ec9c38914f61b7a918d33d46a8bf6` |
+| TinyPerson | `tiny_set/train.tar.gz` | TinyBenchmark Google Drive (folder `1KrH9uEC9q4RdKJz-k34Q6v5hRewU5HOw`) | 369,521,204 B | `8ae1ba954aeaabb8fac6bde88c9de21bcd8874a8a1e3f239259707b61a9c3ced` |
+| TinyPerson | `tiny_set/test.tar.gz` | same | 573,919,805 B | `73af8f535146f3b4d20ab34a98c4b69c00cbc6df6bed64f5cb2bc652a6272712` |
+| TinyPerson | `tiny_set/annotations/tiny_set_train.json` | same | 10,838,570 B | `4c2683bf695d6be08667c52e262ec4f1790ebeeba04cb5200424a05464a5eeea` |
+| TinyPerson | `tiny_set/annotations/tiny_set_test.json` | same | 7,995,907 B | `0cfcbbcc7433ad5bdc6b856df1d109188cda48035506bda1f16b7e2261c63d57` |
+| VisDrone | `VisDrone2019-DET-train.zip` | Ultralytics GitHub mirror (`ultralytics/assets`, release v0.0.0) of the official zips; no published checksum | 1,549,875,511 B | `86a77eba93137bfc16e4993860de9245b0675c0dba0d3ab98fb458699e256f84` |
+| VisDrone | `VisDrone2019-DET-val.zip` | same | 81,638,851 B | `abeea063037e5d20398837deb11084e652402a34ddf4f207bdf541a6f2a35ef9` |
+| VisDrone | `VisDrone2019-DET-test-dev.zip` | same | 311,251,787 B | `b28a94b06dfd9e36ce77ff8155fb82b9d2c030f198a76105933bd56c6ea6a68d` |
+
+Expected layout under `$SAR_DATA/raw/` (what `configs/datasets.yaml` declares):
+
+```
+heridal/extracted/heridal_keras_retinanet_voc/{JPEGImages,Annotations,ImageSets}
+sard/extracted/SARD/*.jpg + *.xml
+tinyperson/tiny_set/{train,test,annotations}
+visdrone/VisDrone2019-DET-{train,val,test-dev}/{images,annotations}
+```
+
+### 4.3 What the inspection found
+
+- **HERIDAL**:
+  - 1,684 images of 4000×3000, 1,650 XML files and 3,235 boxes, all `person`;
+  - 37 images (36 from MED, 1 from BRK) have no XML and are not listed in `ImageSets/Main`; they are dropped (`skip_unlabeled`);
+  - 562 XML files have neither boxes nor a size: they are negative images, with the size read from the JPEG;
+  - names follow `<train|test>_<LOCATION>_<n>.jpg`; the group is the location code, and the prefix (the published split) is not used;
+  - CAB, BLI, GRO and MOB appear only in the published test; GOR, BLA, JAS, RAK and VRD only in train. Deduplication alone has to show whether GRO = GOR and MOB = BLA, as Venkat & Anjali report;
+  - the zip's `__MACOSX/` folder is macOS debris and is left out.
+- **SARD**:
+  - 1,983 JPG and 1,981 XML files; `gss806.jpg` and `gss1128.jpg` have no XML and are dropped instead of counting as images without people;
+  - the classes in the XML files are `stands` (1,896), `laying_down` (1,591), `Walking` (1,303), `not_defined` (1,039), `seated` (624) and `Running` (79), 6,532 boxes in total; all become `person`. The names differ from those in the paper, and the configuration uses the real ones;
+  - the `Corr/` folder (synthetic fog, snow, frost and blur, no XML) is left out of training and of the main evaluation.
+- **TinyPerson**:
+  - train with 746 annotated images and 25,288 boxes; test with 786 images and 18,508 boxes; categories `sea_person` and `earth_person`;
+  - of the 43,796 boxes, 32,120 are people and 11,676 become ignore regions (`ignore`, `uncertain`, `logo`);
+  - the `no_label_images` and `pure_bg_images` folders are not in the JSON files and are left out;
+  - **the official splits share videos**: deduplication found 6 groups with near duplicates in both train and test, 875 images in total. The leakage is reported, not fixed, to keep the comparison with the literature;
+  - resulting split: train 624 images / 15,669 people; val 122 / 2,764; test 786 / 13,687.
+- **VisDrone**: 6,471 train images, 548 val and 1,610 test-dev, each with its annotation file (the official counts).
+
+`prepare` result (2026-12-21, seed 0):
+
+| Dataset | Exact duplicates removed | Groups | Train (images / people) | Val | Test | Leakage |
+|---|---|---|---|---|---|---|
+| HERIDAL | 65 | 15 | 716 / 2,165 | 341 / 314 | 525 / 612 | none |
+| SARD | 0 | 655 | 1,340 / 4,572 | 201 / 654 | 440 / 1,305 | none |
+| TinyPerson | 0 | 191 | 624 / 15,669 | 122 / 2,764 | 786 / 13,687 | 6 groups, 875 images (official, reported) |
+| VisDrone | 3 | 317 | 6,469 / 106,387 | 547 / 13,940 | 1,610 / 27,382 | 24 groups between train and val, 325 images (official, reported) |
+
+- **HERIDAL: deduplication confirmed the literature without being given the list**: 65 images of the published test are exact copies of training images (Venkat & Anjali count 66), and the copies on their own merged GRO with GOR and MOB with BLA. 15 locations and 3,091 people remain, the same total they report.
+  - split by location: train BRS, CAB, CAP, GOR+GRO, MED, RAK, ZRI; val BRK, JAS; test BLA+MOB, BLI, BRA, SB, TRS, VRD;
+  - ZRI alone has about 1,300 people and landed in train; that is why the test has 612 people in 525 images, 201 of them without people. The HERIDAL confidence interval will be wide, and the per-location bootstrap will show it;
+  - 4 images are 4000×2250, and the XML size differs from the JPEG; the JPEG size is used.
+- **SARD**: the near-duplicate chains form 655 groups; no chain crosses splits.
+- **VisDrone**: 3 pairs of exact copies removed; 3 pairs of clips merged through near duplicates.
+
+### 4.4 Harmonization
+
+`python -m sarbench.data.prepare --dataset <dataset>` produces, for each dataset, `$SAR_DATA/derived/<dataset>/{train,val,test}.json` (COCO), `manifest.csv` (sha256 of each image, split, group) and `report.json` (counts, duplicates, near-identical pairs, merged groups, leakage).
+
+- One class: `person` (id 1). Ignore regions and uncertain boxes get `iscrowd 1` and are never scored: neither a hit nor a false alarm.
+- **VisDrone**: pedestrian (1) and people (2) with score 1 become `person`; people with score 0 and the ignored regions (0) become ignore regions; the other classes are dropped.
+- **TinyPerson**: `sea_person` and `earth_person` become `person`; `ignore`, `uncertain`, `logo` and `iscrowd` become ignore regions.
+- **HERIDAL / SARD**: every class listed in `person_names` becomes `person`. Unknown names are counted in the report, never silently dropped.
+- Images with a rotated EXIF orientation stop the script: the boxes refer to the stored pixel grid.
+- Degenerate boxes (side < 1 px) are removed and counted.
+
+### 4.5 Duplicates and splits
+
+- **Exact duplicates** (sha256) are removed; the first copy is kept.
+- **Near duplicates** (64-bit dHash) are put in the same group. This joins frames of the same flight or video and uncovers location codes that are aliases of each other, without copying another paper's list.
+- No group appears in two splits. The fractions are of **people**, not images, because one location can hold a large share of them (in Venkat & Anjali's deduplicated HERIDAL, one location has 1,312 of the 3,091 test people). The split draws 4,000 permutations from seed 0 and keeps the one closest to the target.
+
+| Dataset | Policy | Group |
+|---|---|---|
+| VisDrone | official; leakage between splits is reported, not fixed | clip (first part of the name) |
+| TinyPerson | official; val = 15% of the training people, by group | video (`V0005`) + near-duplicate chains |
+| HERIDAL | 70/10/20 of people by group; published split discarded | location + near-duplicate chains |
+| SARD | 70/10/20 of people by group | near-duplicate chains (dHash ≤ 10, window 50) |
+
+### 4.6 Training tiles and formats
+
+- 640 px tiles with 128 px overlap, at **native resolution**, on the same grid as inference. A 4000×3000 frame gives 48 tiles.
+- A person with ≥ 50% of the box inside the tile becomes a label. A person cut below that, or an ignore region, is painted grey (114), so it is neither a positive nor a hard negative.
+- Background tiles are added at 0.5 per positive tile (seed 0): empty terrain dominates a search.
+- VisDrone positive tiles are capped at 6,000, so that it does not dominate the union.
+- Per-framework views, with symbolic links and no pixel copies: YOLO, COCO (torchvision), the RF-DETR layout and the D-FINE/DEIM JSON with class 0.
+
+```bash
+export SAR_DATA=/data/sar PYTHONPATH=src
+python -m sarbench.data.prepare --dataset visdrone tinyperson heridal sard
+# read each report.json: duplicates, merged groups, unknown names, leakage
+for dataset in visdrone tinyperson heridal sard; do python -m sarbench.data.tiles --dataset $dataset --split train val; done
+python -m sarbench.data.formats --set union visdrone tinyperson heridal sard
+```
+
+## 5. Models
+
+All start from weights pre-trained on COCO only and are fine-tuned for `person` with 640 px tiles at native resolution. All are exported to ONNX, compiled by TensorRT on the Jetson and scored by the **same** evaluator. Configuration in `configs/models.yaml`.
+
+| Tier | Model | Family | Framework | Weights | License | ONNX output (`layout`) |
+|---|---|---|---|---|---|---|
+| A | YOLOv8s | one-stage CNN | Ultralytics | yolov8s.pt | AGPL-3.0 | `yolo_raw` + NMS |
+| A | YOLO11s | one-stage CNN | Ultralytics | yolo11s.pt | AGPL-3.0 | `yolo_raw` + NMS |
+| A | YOLO26s | NMS-free one-stage CNN | Ultralytics | yolo26s.pt | AGPL-3.0 | `yolo_auto` (one-to-one head with `nms=False`) |
+| A | RT-DETR-L | transformer | Ultralytics | rtdetr-l.pt | AGPL-3.0 | `detr_norm` |
+| A | D-FINE-S | transformer | D-FINE repository | dfine_s_coco.pth (no Objects365) | Apache-2.0 | `detr_post` |
+| A | RF-DETR-S | transformer + DINOv2 | pip `rfdetr` | RFDETRSmall (COCO) | Apache-2.0 | `detr_norm` |
+| A | Faster R-CNN R50-FPN v2 | two-stage CNN (reference) | torchvision | COCO (DEFAULT) | BSD-3 | `tv_post` (NMS in the graph) |
+| B | YOLO12s | CNN with attention | Ultralytics | yolo12s.pt | AGPL-3.0 | `yolo_raw` + NMS |
+| B | DEIMv2-S | transformer + DINOv3 | DEIMv2 repository | deimv2_dinov3_s_coco.pth | Apache-2.0 (check the DINOv3 weights) | `detr_post` |
+
+- **No Objects365**: weights trained on it follow that dataset's terms, and different pre-training would confound the comparison between families.
+- **Sizes**: all in the "small" range (~10–35 M parameters), except RT-DETR-L (~32 M; Ultralytics has no smaller version with weights) and Faster R-CNN (~43 M). Parameters and GFLOPs are measured at export.
+- **Recipes**: each architecture uses its own framework's recipe, because a recipe tuned for one is not fair to another (AegisBench). What is the same for all: data, tiles, input size, seeds and evaluation.
+  - Ultralytics YOLO: 80 epochs, batch 16, mosaic off for the last 10, no early stopping.
+  - RT-DETR-L: AdamW, lr 1e-4, batch 8, 72 epochs.
+  - D-FINE-S / DEIMv2-S: 72/60 epochs, batch 8; the generated configuration includes the repository's and only changes data, classes (1, id 0) and epochs; fine-tuning uses `-t`.
+  - RF-DETR-S: 50 epochs, batch 8 with accumulation 2, lr 1e-4.
+  - Faster R-CNN: SGD, lr 0.02 × batch/16, 24 epochs, decay at 2/3 and 8/9, `min_size = max_size = 640` (the torchvision default would upscale the tiles to 800).
+
+### 5.1 Smoke phase (before tier A)
+
+Each model goes through 1 epoch → ONNX → FP16 engine on the Jetson → parity. A model that does not pass by 2026-12-24 leaves the study, with a log entry.
+
+1. **YOLO26s** with `export_nms: false`: is the output (1, K, 6)? The paper must state which head was used.
+2. **Does RF-DETR-S accept `resolution=640`?** The default is 512; if 640 is rejected, 672 is used (640 tiles are padded to 672, not resized). Check the person index in the exported logits.
+3. **D-FINE and DEIMv2**: pin the repository commits; check the DEIMv2 normalization; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs.
+4. **Parity**: the ONNX AP50 in our pipeline is within 1 point of the framework's validation AP50, and the FP16 engine within 1 point of the ONNX. The RF-DETR paper reports naive FP16 of D-FINE dropping AP to 0.5 until the export was fixed.
+5. **Faster R-CNN**: data-dependent output shapes do not run in our TensorRT runner. On the Jetson it runs with ONNX Runtime CUDA if a wheel exists for this JetPack; otherwise it stays as an accuracy reference only.
+
+### 5.2 Export and INT8
+
+- ONNX opset 17, dynamic batch from 1 to 8 where the framework allows it.
+- **Explicit INT8** (Q/DQ nodes via NVIDIA ModelOpt): calibration with 512 **training** tiles of the same set (seed 0), preprocessed as in the pipeline; engine built on the Jetson with `--int8 --fp16`. The INT8 accuracy loss is measured on the Jetson itself (expected to be larger for DETRs than for CNNs).
+
+```bash
+python -m sarbench.export.export_onnx --model yolo11s --ckpt runs/union/yolo11s/s0/train/weights/best.pt --out runs/union/yolo11s/s0/model.onnx
+python -m sarbench.export.quantize --model yolo11s --onnx runs/union/yolo11s/s0/model.onnx \
+    --tiles $SAR_DATA/sets/t640/union/coco/train.json --n 512 --out runs/union/yolo11s/s0/model_int8_qdq.onnx
+```
+
+## 6. Training
+
+### 6.1 What training needs
+
+The Jetson is not suited to training (tens of times slower than a desktop GPU, 8 GB shared with the CPU). Training runs on the **lab's dedicated GPU (RTX 5070)**, unattended: the queue resumes where it stopped and marks each finished run with a `DONE` file.
+
+| Item | Required |
+|---|---|
+| GPU | 12 GB (RTX 5070; smaller batches for the DETRs) |
+| Time | ~180 GPU-h (tiers A, X, B and X2) |
+| Disk | ~250 GB (raw datasets ~15 GB, tiles, checkpoints) |
+| Software | CUDA ≥ 12, venv with `requirements/train.txt`; versions frozen in `requirements/train.lock` before tier A |
+
+### 6.2 Budget (estimates, recalibrated during the smoke phase)
+
+Hours per run on the union set (~22 thousand 640 px tiles), on the RTX 5070:
+
+| Model | h | Model | h |
+|---|---|---|---|
+| YOLOv8s | 4 | RT-DETR-L | 8 |
+| YOLO11s | 4 | D-FINE-S | 6 |
+| YOLO26s | 4.5 | RF-DETR-S | 7 |
+| YOLO12s | 5 | DEIMv2-S | 7 |
+| Faster R-CNN | 6 | | |
+
+Single datasets cost a fraction of a union run (VisDrone 0.4; TinyPerson 0.25; HERIDAL 0.2; SARD 0.15), so one "cross-dataset row" costs ≈ 1 union run.
+
+| Tier | Content | Runs | GPU-h |
+|---|---|---|---|
+| A | 7 models × union × seeds 0, 1, 2 | 21 | ~119 |
+| X | YOLO11s, RF-DETR-S, Faster R-CNN × each dataset alone × seed 0 | 12 | ~17 |
+| B | YOLO12s, DEIMv2-S × union × seed 0 | 2 | ~12 |
+| X2 | the 3 representatives × each dataset × seeds 1, 2 | 24 | ~34 |
+| S | the 3 representatives × union × seeds 3, 4 (only under the seed rule) | 6 | ~34 |
+| **Total without S** | | **59** | **~182** |
+
+Tiers run in this order; a tier starts only when the previous one finishes or is skipped.
+
+```bash
+python -m sarbench.train.run --config configs/train.yaml --list                           # queue and pending hours
+python -m sarbench.train.run --config configs/train.yaml --only union/yolo11s/s0 --smoke  # smoke run
+python -m sarbench.train.run --config configs/train.yaml --tier A                         # everything left in tier A
+```
+
+### 6.3 Cross-dataset evaluation: feasibility
+
+The full version (each of the 7 models trained on each dataset alone, with 3 seeds) adds up to 84 runs, ~120 GPU-h beyond tier A, and does not fit on a single GPU before January. The adopted design keeps its most informative parts:
+
+1. **The full matrix (train on A, test on B) for one model per family**, with 12 runs (~17 GPU-h). It answers whether the family matters for generalization.
+2. **The union row for every model**, already in tier A. Comparing "trained on everything" with "trained only on dataset X" shows how much data diversity helps.
+3. **The operating point always comes from the validation set of the training dataset.** On a new dataset, the threshold chosen at home misses the false-alarm rate (Venkat & Anjali measured 1.7 to 3.4 times the target). This is measured, because it is what happens in a real rescue.
+
+"Leave one dataset out" (train on 3, test on the 4th) costs the same as tier X and remains an extension.
+
+### 6.4 Seeds
+
+The seed only changes accuracy; latency depends on the graph, not on the weights. Ten seeds for everything would cost more than 400 GPU-h. The rule, declared before training:
+
+1. **3 seeds for every model on the union set.** Report mean ± standard deviation across seeds and the per-group bootstrap CI of each seed.
+2. **A comparison between two models is claimed only if the order holds across the 3 seeds** and the paired bootstrap CI of the difference excludes zero on seed 0.
+3. **If, among the 3 representatives, the recall difference at the max-F1 point is below 2 seed standard deviations**, seeds 3 and 4 are run (tier S), time permitting. After that, no seeds are added to "reach" a result.
+
+### 6.5 Cuts, if time runs short (in this order)
+
+1. Tier S.
+2. Tier X2 (the cross-dataset evaluation keeps one seed, and the paper says so).
+3. Tier B.
+4. Faster R-CNN leaves E1-J (it stays as an accuracy reference only).
+
+Never cut: tier A with 3 seeds, tier X, E1-J and E2-J.
+
+## 7. Accuracy evaluation
+
+- **One evaluator for all** (`src/sarbench/eval/`), class-agnostic, with greedy matching by score. No framework is scored by its own metric.
+- **Matching rules**:
+  - IoU ≥ 0.5 (main);
+  - IoU ≥ 0.25 (TinyPerson: finding matters more than localizing);
+  - **point in box**: the detection center falls inside the person box enlarged by 1.5 px; duplicates do not count as false alarms (Venkat & Anjali).
+- **Operating points frozen on the validation set of the training dataset**, applied to the test without adjustment: the max-F1 threshold, and thresholds for 0.5 and 1.0 false alarms per frame (reporting the rate actually reached on the test). A system in the field picks its threshold before the mission.
+- **Readouts**: AP (101 points); recall, precision and false alarms per frame at each operating point; recall by size (√area): tiny1 2–8 px, tiny2 8–12, tiny3 12–20, small 20–32, medium 32–96, large > 96.
+- **Uncertainty**: bootstrap by group (location or video, not frame), 2,000 resamples, 95% CI; model comparisons with a paired bootstrap on the same images; seed variation reported separately.
+- **Input strategies** evaluated offline: 640/128 tiles (main), 640/64 tiles and the whole frame resized to 640 (the "resize and hope" baseline).
+
+```bash
+python -m sarbench.infer.predict --models configs/models.yaml --model yolo11s --onnx runs/union/yolo11s/s0/model.onnx \
+    --gt $SAR_DATA/derived/heridal/test.json --images-root $SAR_DATA/raw/heridal/extracted/heridal_keras_retinanet_voc \
+    --strategy tile:640:128 --out preds/yolo11s_s0_heridal_test.json
+python -m sarbench.eval.evaluate --gt $SAR_DATA/derived/heridal/test.json --pred preds/yolo11s_s0_heridal_test.json \
+    --val-gt <val of the training set> --val-pred <predictions on that val> --out metrics.json
+```
+
+## 8. E1-J: bottleneck on the Jetson
+
+### 8.1 The board
+
+Jetson Orin Nano Super Developer Kit, 8 GB, NVMe, fan. State checked on 2026-12-21:
+
+| Item | Value |
+|---|---|
+| L4T / JetPack | R39.2.2 / 7.2.x, kernel 6.8.12-tegra |
+| CUDA / TensorRT | 13.2 / **11.4.1** |
+| Python | 3.12.3, OpenCV 4.8.0, numpy 1.26.4 |
+| Power modes | 0 = 15W, 1 = 25W, 2 = MAXN_SUPER |
+| Network | Wi-Fi `wlP1p1s0`; wired `enP8p1s0` |
+| Tools | trtexec, tegrastats, iperf3, tc present; user `pedal` with passwordless sudo |
+
+- **No DLA** on the Orin Nano: all inference runs on the Ampere GPU (1024 CUDA cores, 32 tensor cores), in FP16 or INT8.
+- **8 GB shared** between CPU and GPU: with transformers and 4000×3000 frames, memory may become the limit before compute. Peak RAM is recorded.
+- **Energy** via `tegrastats` (VDD_IN, VDD_CPU_GPU_CV, VDD_SOC). Energy per frame uses VDD_IN, what the drone battery would pay.
+- **Do not upgrade JetPack mid-study**: engines built with one TensorRT version do not load in another.
+- **Pending for the smoke phase**: the runner (`edge/trt_runner.py`) and the `trtexec` options were written for the TensorRT 10 API; the board has 11.4, and this must be checked with the engines built from each family's COCO weights.
+
+### 8.2 Setup
+
+```bash
+sudo bash scripts/jetson_setup.sh     # records the environment, venv with system packages, cuda-python matching CUDA, MAXN_SUPER + jetson_clocks
+sudo bash scripts/netem.sh check      # ifb / sch_netem / act_mirred modules for E2-J
+```
+
+The `venv` uses `--system-site-packages` (TensorRT, OpenCV and numpy come from JetPack). torch/torchvision (GPU decoding ablation) and onnxruntime-gpu (Faster R-CNN) are optional, because their wheels depend on the exact JetPack version.
+
+### 8.3 Measurement
+
+- **Factors**: engine (model × FP16/INT8); frame set (HERIDAL 4000×3000; VisDrone); strategy; tile batch (1 or 8); power mode (MAXN_SUPER or 15W); JPEG decoding (CPU, or GPU as an ablation).
+- **Per frame**, with the bytes in memory and one frame at a time (20 warm-up, 100 measured): decoding, preprocessing, H2D copy, network, D2H copy and post-processing, separated by CUDA stream synchronization.
+- **Per run**: energy (VDD_IN at 10 Hz), idle power separately, peak RAM, temperatures, GPU clock, and the network-only latency (`trtexec`), for comparison with the literature.
+- **Validity**: the board starts at ≤ 50 °C with clocks locked. If the GPU clock drops below 97% of the locked value, the run is invalid; invalid runs are kept and flagged, never discarded.
+- **Order**: power modes are blocks (switching modes needs time to settle); within each mode, the order is randomized (seed 0).
+- **Reading the bottleneck**: the stage with the largest median; the sequential rate (1/sum of stages) and the pipeline bound (1/largest stage); J per frame and J per person found.
+- Latency uses the seed-0 engines. FP16 and INT8 accuracy is measured on the Jetson itself, with the same engines.
+- **Size**: 7 models × 2 precisions × 2 frame sets × 2 batches × 2 modes ≈ 112 runs of 1–3 min, ≈ 4–6 h, plus ≈ 1 h of ablations.
+
+```bash
+.venv/bin/python -m sarbench.edge.trt_build --models configs/models.yaml --model yolo11s \
+    --onnx models/yolo11s_s0.onnx --precision fp16 --max-batch 8 --out engines/
+.venv/bin/python -m sarbench.edge.trt_build --profile engines/yolo11s_s0_fp16_b8.engine --batch 1   # network-only latency
+sudo .venv/bin/python -m sarbench.edge.bench --plan configs/edge.yaml --run-all
+```
+
+Outputs: `results/edge/<run_id>.csv` (one frame per row), `<run_id>.json` (summary, environment, validity, energy, bottleneck) and `<run_id>_tegrastats.log`.
+
+## 9. E2-J: drone → edge link
+
+The design comes from E2 of the previous study (RK3588): the same frame protocol, iperf3 as the measure of throughput B, and discarding a block when B changes by more than 20%. What changed: the edge runs the full search pipeline (640 tiles over the 4000×3000 frame); the open-loop rate comes from the flight geometry (1/D); and the real conditions are the cable (control) and the lab Wi-Fi, with all throughput variation done by emulation, which is reproducible.
+
+### 9.1 Testbed
+
+```
+laptop ("drone") ──cable (sar-wired)──┐
+         └──────Wi-Fi (sar-wifi)── lab router/AP ──cable── Jetson (enP8p1s0, 192.168.250.2/24)
+```
+
+- The Orin Nano has one Ethernet port, so everything goes through the lab router.
+- Laptop: profiles `sar-wired` (192.168.250.10/24) and `sar-wifi` (192.168.250.11/24), with no gateway and no IPv6, never active at the same time (`sudo bash scripts/laptop_setup.sh <SSID>`).
+- The campaign reaches the board over SSH as `root` (it runs `netem` and the receiver). During setup, the laptop key goes into the Jetson's `/root/.ssh/authorized_keys`.
+- **Emulation**: `netem.sh apply <Mbit/s>` on the Jetson **ingress** (ingress → ifb0 → netem, 1,000-packet queue), at 2, 5, 10, 20 and 50 Mbit/s; only the drone → edge direction is shaped. If the L4T kernel lacks the modules, the laptop egress is shaped instead, and the side used is recorded.
+
+### 9.2 Execution
+
+- **Payloads** (real frames from the HERIDAL test): the original 4000×3000 JPEG and half resolution at quality 85. The accuracy cost of each payload is measured offline with the same evaluator.
+- **Receivers**: the fastest CNN and the fastest transformer from E1-J.
+- **Closed loop** (one frame in flight): response = network + queue + processing.
+- **Open loop** at the capture rate 1/D (50 m and 30 m at 10 m/s) and at 1.5/D: does the system keep up with the drone?
+- **Control**: at the start and end of each condition, iperf3 TCP 5×30 s (throughput B), UDP, ping and radio state. If B varies by more than 20%, the runs are discarded and the condition is repeated once.
+- 3 blocks, with conditions in random order (seed 0). About 12–13 h unattended: closed loop ≈ 9 h (the 2 Mbit/s condition with the original JPEG, ≈ 18 s per frame, weighs the most) and open loop ≈ 3 h (32 runs of 5 min).
+
+```bash
+python -m sarbench.link.payloads --gt $SAR_DATA/derived/heridal/test.json --images-root <HERIDAL root> \
+    --dataset heridal --n 60 --variants native_orig s50_q85 --out payloads/
+PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --check   # tools, SSH, same commit on both sides, netem
+PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --plan    # 116 runs
+systemd-inhibit env PYTHONPATH=src python3 -m sarbench.link.campaign --config configs/link.yaml --run
+```
+
+### 9.3 Analysis
+
+- **Regime per condition**: link-bound if the median network time is larger than the median processing time; compute-bound otherwise.
+- **Keeping up with the drone**: in open loop at 1/D, is the queue stable? At 1.5/D it grows, and that is where the system stops keeping up.
+- **Bytes × accuracy**: the accuracy of each payload comes from the evaluator; the time saved by the smaller payload comes from the link.
+
+## 10. Threats to validity
+
+- **Train/test leakage**: group-based splits, duplicates removed, and an audit of leakage in the official splits (reported, not "fixed", to keep the comparison with the literature).
+- **Threshold chosen on the test**: forbidden; every threshold comes from validation.
+- **Dataset ≠ field**: the cross-dataset evaluation measures the out-of-distribution loss. We do not claim field performance; a still person in earth tones and low light drags recall down (AegisBench).
+- **Export bugs**: ONNX and FP16 parity check (section 5.1).
+- **Laptop ≠ drone**: the laptop reproduces only what matters to the link (bytes and pace). Real camera, radio and mobility are out of scope; the lab Wi-Fi is real but static.
+- **A single board**: unit-to-unit variation is not measured.
+- **Provenance**: every run records the commit, the repository state, the versions, the sha256 of the data and of the model, and the seed. Nothing is overwritten: the scripts stop or append the `_dupN` suffix.
+
+## 11. Schedule
+
+The SBRC 2027 deadline has not been published yet. In 2026, registration was on 01/12 and submission on 01/19; the plan assumes registration around 2027-01-11 and submission around 2027-01-18.
+
+| Dates | Training server (RTX 5070) | Jetson | Laptop / lab |
+|---|---|---|---|
+| Dec 21 | | Datasets downloaded and checked; `prepare` of the 4 datasets done | |
+| Dec 22–23 | Environment; prepare the 4 datasets; tiles; smoke run of each framework (1 epoch + ONNX + parity) | Setup; engines from each family's COCO weights (TensorRT 11.4 risk) | |
+| Dec 23 | **Freeze** the configurations: commit + tag `config-v1` | | |
+| Dec 24–29 | Tier A (~119 GPU-h) | E1-J pilot with the COCO engines | Link setup (network, profiles, `campaign --check`) |
+| Dec 30–Jan 2 | Tiers X (~17 h) and B (~12 h) | Seed-0 engines (FP16 + INT8); engine accuracy; **final E1-J** (~6 h) | **E2-J** overnight (~13 h) |
+| Jan 3–6 | Tier X2 (~34 h), if A finished by Dec 31; evaluation of all predictions | Repeat invalid runs | Repeat discarded conditions |
+| Jan 7–10 | Analyses, figures, tables | | |
+| Jan 11–18 | Writing, review, submission | | |
+
+Critical dependencies: the training GPU from Dec 22 (without it tier A does not finish before January); the TensorRT path of each family on the Jetson (that is why the COCO engines come first); lab access during the holiday break, for E2-J.
+
+## 12. Repository layout and tests
+
+```
+configs/      scenario, datasets, models, train, edge, link (everything that is declared)
+src/sarbench/
+  boxes.py tiling.py scenario.py   geometry in pure Python
+  data/       converters, duplicates, group splits, training tiles, per-framework formats
+  eval/       single evaluator (AP, frozen operating points, per-group bootstrap)
+  infer/      whole-frame pipeline (the same for accuracy, latency and link)
+  train/      training queue (Ultralytics, RF-DETR, D-FINE/DEIM, torchvision)
+  export/     ONNX and explicit INT8 (ModelOpt)
+  edge/       TensorRT engines, per-stage benchmark, telemetry, board state
+  link/       sender (laptop), receiver (Jetson), payloads, campaign
+scripts/      Jetson and laptop setup, netem, link probe
+tests/        tests using only the standard library
+```
+
+```bash
+cd tests && python3 -m unittest -v
+```
+
+The tests cover geometry, tiling, the flight scenario, matching and metrics (AP computed by hand, checked against pycocotools when installed), the converters, group splits, training tiles, formats, telemetry and the E1-J plan. Whatever depends on the GPU, TensorRT or the frameworks is checked in the smoke phase.
+
+## 13. Decision log
+
+Each entry has a date, a decision and a reason. Changes after the freeze (2026-12-23) are **deviations** and must state what changed in the results.
+
+| Date | Decision | Reason |
+|---|---|---|
+| 2026-12-21 | New study on the Jetson Orin Nano Super (8 GB, NVMe, fan), instead of the RK3588 | The RK3588 was handed over to another student |
+| 2026-12-21 | Focus on search and rescue; HERIDAL, SARD, TinyPerson and VisDrone datasets | Center the paper on the problem of finding people |
+| 2026-12-21 | Model zoo with CNNs (YOLO), transformers (DETR) and two-stage CNNs | Do not restrict the comparison to the YOLO family |
+| 2026-12-21 | No formal pre-registration; the protocol lives in this README | Author's decision |
+| 2026-12-21 | 2026 literature scenario: tiles at native resolution, thresholds frozen on validation, point-in-box rule, per-group bootstrap | Follow what the literature does today |
+| 2026-12-21 | Full cross-dataset evaluation for one model per family; union row for all | 7 × 4 × 3 runs do not fit before January (section 6.3) |
+| 2026-12-21 | 3 seeds, with a sequential rule up to 5 | 10 seeds would cost more than 400 GPU-h; latency does not depend on the seed |
+| 2026-12-21 | E2-J without radio-simulated distance: cable and lab Wi-Fi as real conditions, throughput varied by netem | Reproducible and independent of the laptop's Wi-Fi driver |
+| 2026-12-21 | SARD obtained from Zenodo 24034563 (the authors' deposit) instead of IEEE DataPort | Same file; DataPort requires an account |
+| 2026-12-21 | VisDrone obtained from the Ultralytics GitHub mirror | Direct download of the official zips; no published checksum, so the sha256 is recorded |
+| 2026-12-21 | SARD: real class names (`stands`, `seated`, `laying_down`, `not_defined`, `Walking`, `Running`); images without XML dropped; `Corr/` left out | The paper's names do not match the XML files; a missing label is not a verified empty image |
+| 2026-12-21 | HERIDAL: group = location code in the second part of the name; 37 images without XML dropped; 562 negatives kept | Actual layout of the Zenodo zip |
+| 2026-12-21 | TinyPerson: official splits kept even though 6 near-duplicate groups cross train and test (875 images) | Comparability with the literature; the leakage is reported |
+| 2026-12-21 | HERIDAL split by location after deduplication (65 exact copies removed; GRO=GOR and MOB=BLA found by the duplicates themselves) | The published test is contaminated; splitting by whole location avoids leakage |
+| 2026-12-21 | Jetson wired interface = `enP8p1s0`; JetPack 7.2 / TensorRT 11.4 kept without upgrading | Actual board state; engines depend on the TensorRT version |
