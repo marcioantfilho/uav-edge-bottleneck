@@ -316,6 +316,13 @@ pip freeze > requirements/train.lock              # then commit it
 
 Copying `derived/` from the Jetson keeps the splits byte-identical to the ones reported in section 4.3, instead of re-running `prepare`. The preflight writes `results/env/train_preflight.json`.
 
+Under WSL2, `%USERPROFILE%\.wslconfig` must hold `[general] instanceIdleTimeout=-1` and `[wsl2] vmIdleTimeout=-1`: otherwise WSL shuts the distribution down when the last `wsl.exe` exits (for example when an SSH session closes) and the queue dies with it. The queue then runs inside tmux:
+
+```bash
+tmux new -d -s sar 'python -m sarbench.train.run --tier A X B X2 2>&1 | tee -a $SAR_RUNS/logs/queue.log'
+tmux attach -t sar     # watch; detach with Ctrl-b d
+```
+
 ### 6.2 Budget (estimates, recalibrated during the smoke phase)
 
 Hours per run on the union set (~22 thousand 640 px tiles), on the RTX 5070:
