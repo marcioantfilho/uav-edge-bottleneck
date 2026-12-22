@@ -35,6 +35,35 @@ class Board:
         self.ssh(f"ping -c 2 -W 1 {address} >/dev/null || true", timeout=20, check=False)
         return neighbor_from_json(self.ssh(f"ip -j neigh show {address}", timeout=20))
 
+    def ensure_iperf(self) -> None:
+        self.ssh(f"pgrep -f 'iperf3 -s -p {self.board_config['iperf_port']}' >/dev/null || "
+                 f"(nohup iperf3 -s -p {self.board_config['iperf_port']} </dev/null >/dev/null 2>&1 &)")
+
+    def start_receiver(self, receiver: dict, warmup_dir: str) -> None:
+        self.stop_receiver()
+        log = f"{self.board_config['log_dir']}/receiver.log"
+        # Only the receiver goes to the background, with every stream redirected, so the ssh session can close.
+        command = (f"cd {self.board_config['repo']} && mkdir -p {self.board_config['log_dir']} && "
+               f"{{ PYTHONPATH=src nohup setsid {self.board_config['python']} -m "
+               f"sarbench.link.receiver --model {receiver['model']} --engine {receiver['engine']} --strategy {receiver['strategy']} "
+               f"--batch {receiver['batch']} --warmup-images {warmup_dir} --port {self.board_config['port']} "
+               f"--out-dir {self.board_config['out_dir']} </dev/null > {log} 2>&1 & echo $! > {self.board_config['log_dir']}/receiver.pid; }}")
+        self.ssh(command)
+        time_start = time.time()
+        while time.time() - time_start < 900:
+            log_head = self.ssh(f"grep -m1 -E '^READY|Traceback|STOP' {log} || true", check=False)
+            if log_head.startswith("READY"):
+                return
+            if "Traceback" in log_head or "STOP" in log_head:
+                raise RuntimeError("receiver failed to start:\n" + self.ssh(f"tail -n 30 {log}", check=False))
+            time.sleep(5)
+        raise RuntimeError("receiver not READY after 900 s")
+
+    def stop_receiver(self) -> None:
+        pid = f"{self.board_config['log_dir']}/receiver.pid"
+        self.ssh(f"[ -f {pid} ] && kill $(cat {pid}) 2>/dev/null; rm -f {pid}; sleep 2; "
+                 f"pgrep -f sarbench.link.receiver && echo STILL || true", check=False)
+
 
 def neighbor_from_json(text: str) -> str | None:
     entries = [entry for entry in json.loads(text or "[]") if entry.get("lladdr")]
@@ -74,33 +103,6 @@ def verify_path(config: dict, board: Board, medium: str) -> dict:
     if problems:
         raise RuntimeError("path check failed: " + "; ".join(problems) + f"\n{json.dumps(path)}")
     return path
-
-    def ensure_iperf(self) -> None:
-        self.ssh(f"pgrep -f 'iperf3 -s -p {self.board_config['iperf_port']}' >/dev/null || "
-                 f"(nohup iperf3 -s -p {self.board_config['iperf_port']} </dev/null >/dev/null 2>&1 &)")
-
-    def start_receiver(self, receiver: dict, warmup_dir: str) -> None:
-        self.stop_receiver()
-        log = f"{self.board_config['log_dir']}/receiver.log"
-        command = (f"cd {self.board_config['repo']} && mkdir -p {self.board_config['log_dir']} && PYTHONPATH=src nohup {self.board_config['python']} -m "
-               f"sarbench.link.receiver --model {receiver['model']} --engine {receiver['engine']} --strategy {receiver['strategy']} "
-               f"--batch {receiver['batch']} --warmup-images {warmup_dir} --port {self.board_config['port']} "
-               f"--out-dir {self.board_config['out_dir']} </dev/null > {log} 2>&1 & echo $! > {self.board_config['log_dir']}/receiver.pid")
-        self.ssh(command)
-        time_start = time.time()
-        while time.time() - time_start < 900:
-            log_head = self.ssh(f"grep -m1 -E '^READY|Traceback|STOP' {log} || true", check=False)
-            if log_head.startswith("READY"):
-                return
-            if "Traceback" in log_head or "STOP" in log_head:
-                raise RuntimeError("receiver failed to start:\n" + self.ssh(f"tail -n 30 {log}", check=False))
-            time.sleep(5)
-        raise RuntimeError("receiver not READY after 900 s")
-
-    def stop_receiver(self) -> None:
-        pid = f"{self.board_config['log_dir']}/receiver.pid"
-        self.ssh(f"[ -f {pid} ] && kill $(cat {pid}) 2>/dev/null; rm -f {pid}; sleep 2; "
-                 f"pgrep -f sarbench.link.receiver && echo STILL || true", check=False)
 
 
 def probe(config: dict, label: str, out_dir: Path) -> float:

@@ -70,7 +70,7 @@ cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor | sort | uniq -c
   ethtool -i "$WIRED_IF" 2>/dev/null | head -3
   echo "sar-wifi: ssid=$SSID band=a powersave=$(nmcli -g 802-11-wireless.powersave con show id sar-wifi)"
 } > "$ENV_OUT"
-chown -R "$OWNER": "$REPO/results/link"
+chown "$OWNER": "$REPO/results" && chown -R "$OWNER": "$REPO/results/link"
 echo "== environment written to $ENV_OUT"
 
 cat <<EOF
