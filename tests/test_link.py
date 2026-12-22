@@ -6,7 +6,7 @@ import helpers  # noqa: F401  (adds src to sys.path)
 
 import tempfile
 
-from sarbench.link.campaign import Board, free_probe_label
+from sarbench.link.campaign import Board, free_probe_label, link_speed_mbit
 
 
 class TestBoard(unittest.TestCase):
@@ -25,6 +25,15 @@ class TestProbeLabels(unittest.TestCase):
             (out_dir / "probes").mkdir()
             (out_dir / "probes" / "b1_C0_a1_start_summary.json").write_text("{}")
             self.assertEqual(free_probe_label(out_dir, "b1_C0_a1"), "b1_C0_a1r2")
+
+
+class TestLinkSpeed(unittest.TestCase):
+
+    def test_parses_sysfs_speed(self):
+        self.assertEqual(link_speed_mbit("1000\n"), 1000)
+        self.assertEqual(link_speed_mbit("10"), 10)
+        self.assertIsNone(link_speed_mbit("-1"))
+        self.assertIsNone(link_speed_mbit(""))
 
 
 class TestNoDeadCode(unittest.TestCase):

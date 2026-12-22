@@ -16,6 +16,7 @@ laptop:
   devices: {cable: enp1s0, wifi: wlp0s20f3}
 
 seed: 0
+min_link_mbit: 1000
 d8_max_change: 0.20
 warmup: 10
 closed_frames: 60

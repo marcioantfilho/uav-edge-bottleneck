@@ -31,6 +31,9 @@ class Board:
     def link_mac(self) -> str:
         return self.ssh(f"cat /sys/class/net/{self.board_config['link_if']}/address", timeout=20).strip().lower()
 
+    def link_speed(self) -> int | None:
+        return link_speed_mbit(self.ssh(f"cat /sys/class/net/{self.board_config['link_if']}/speed 2>/dev/null || echo -1", timeout=20))
+
     def neighbor_mac(self, address: str) -> str | None:
         self.ssh(f"ping -c 2 -W 1 {address} >/dev/null || true", timeout=20, check=False)
         return neighbor_from_json(self.ssh(f"ip -j neigh show {address}", timeout=20))
@@ -71,6 +74,21 @@ def neighbor_from_json(text: str) -> str | None:
     return entries[0]["lladdr"].lower() if entries else None
 
 
+def link_speed_mbit(text: str) -> int | None:
+    try:
+        speed = int(text.strip())
+    except ValueError:
+        return None
+    return speed if speed > 0 else None
+
+
+def local_link_speed(device: str) -> int | None:
+    try:
+        return link_speed_mbit(Path(f"/sys/class/net/{device}/speed").read_text())
+    except OSError:
+        return None
+
+
 def local_mac(device: str) -> str:
     return Path(f"/sys/class/net/{device}/address").read_text().strip().lower()
 
@@ -91,10 +109,19 @@ def verify_path(config: dict, board: Board, medium: str) -> dict:
     laptop_ip = local_ipv4(device)
     board_sees = board.neighbor_mac(laptop_ip) if laptop_ip else None
     expected_laptop_mac = local_mac(device)
+    minimum_mbit = config.get("min_link_mbit", 1000)
+    board_speed = board.link_speed()
+    laptop_speed = local_link_speed(device) if medium == "cable" else None
     path = {"medium": medium, "laptop_device": device, "route_device": route.get("dev"), "laptop_ip": laptop_ip,
             "laptop_sees_board_mac": laptop_sees, "board_link_mac": board_link_mac,
-            "board_sees_laptop_mac": board_sees, "laptop_device_mac": expected_laptop_mac}
+            "board_sees_laptop_mac": board_sees, "laptop_device_mac": expected_laptop_mac,
+            "board_link_mbit": board_speed, "laptop_link_mbit": laptop_speed}
     problems = []
+    # A loose connector can renegotiate at 10 Mbit/s ("downshift"), which silently caps the unshaped condition.
+    if board_speed is None or board_speed < minimum_mbit:
+        problems.append(f"board cable link at {board_speed} Mbit/s, below {minimum_mbit} (bad cable or port?)")
+    if medium == "cable" and (laptop_speed is None or laptop_speed < minimum_mbit):
+        problems.append(f"laptop cable link at {laptop_speed} Mbit/s, below {minimum_mbit} (bad cable or port?)")
     if route.get("dev") != device:
         problems.append(f"route to {board_ip} leaves through {route.get('dev')}, expected {device}")
     if laptop_sees != board_link_mac:
