@@ -193,7 +193,7 @@ All start from weights pre-trained on COCO only and are fine-tuned for `person` 
 | A | YOLO11l | one-stage CNN | Ultralytics | none beyond COCO | yolo11l.pt | AGPL-3.0 | `yolo_raw` + NMS |
 | A | RT-DETR-L | transformer | Ultralytics | ImageNet (HGNetv2) | rtdetr-l.pt | AGPL-3.0 | `detr_norm` |
 | A | D-FINE-S | transformer | D-FINE repository | ImageNet (HGNetv2) | dfine_s_coco.pth (no Objects365) | Apache-2.0 | `detr_post` |
-| A | DEIMv2-S | transformer + DINOv3 | DEIMv2 repository | DINOv3 (self-supervised, web scale) | deimv2_dinov3_s_coco.pth | Apache-2.0 (check the DINOv3 weights) | `detr_post` |
+| A | DEIMv2-S | transformer + DINOv3 | DEIMv2 repository | DINOv3 (self-supervised, web scale) | deimv2_dinov3_s_coco.pth + DINOv3 backbone `ckpts/vitt_distill.pt` | DEIMv2 License: non-commercial only (research and benchmarking allowed) | `detr_post` |
 | A | RF-DETR-S | transformer + DINOv2 | pip `rfdetr` | DINOv2 (self-supervised, web scale) | RFDETRSmall (COCO) | Apache-2.0 | `detr_norm` |
 | A | Faster R-CNN R50-FPN v2 | two-stage CNN (reference) | torchvision | ImageNet (ResNet-50) | COCO (DEFAULT) | BSD-3 | `tv_post` (NMS in the graph) |
 | B | YOLOv8s | one-stage CNN | Ultralytics | none beyond COCO | yolov8s.pt | AGPL-3.0 | `yolo_raw` + NMS |
@@ -631,4 +631,6 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-22 | Fan at full speed (`jetson_clocks --fan`) for every E1-J and E2-J measurement; the 50 °C start rule is kept | With the default quiet fan profile the idle board never went below 51 °C, so every run would have waited 20 min and been flagged invalid |
 | 2026-12-22 | Link campaign: resumed runs take the next free probe label; stale receivers are stopped before a new one starts | Found by the first end-to-end E2-J pilot: a restart after a crash stopped on an existing probe file, and an orphan receiver kept the port busy |
 | 2026-12-22 | Path check requires ≥ 1000 Mbit/s on both cable links; the unshaped-cable results of the first pilot are discarded | The laptop cable renegotiated at 10 Mbit/s after being re-plugged, so "C0" measured 9.4 Mbit/s |
+| 2026-12-22 | Training server pins: D-FINE `c09540b2475cc6eff45b1e1322bbb28eea19bb26`, DEIMv2 `50b1f3e0db2a748d9bf3bd7a75a471abbbac9083`; both run on torch 2.11.0+cu128 | DEIMv2's requirements pin torch 2.5.1, which has no `sm_120` build for the RTX 5070; its other requirements are the same as D-FINE's |
+| 2026-12-22 | DEIMv2 license corrected to the non-commercial DEIMv2 License | The repository's LICENSE.md is not Apache-2.0; academic research and benchmarking are allowed, commercial use is not |
 | 2026-12-22 | RF-DETR is exported with a dynamic batch axis; the exporter and the engine builder stop when a model configured for batch > 1 has a fixed batch | The COCO smoke found the RF-DETR ONNX fixed at batch 1, and the builder silently made a "b8" engine that only accepted batch 1 |
