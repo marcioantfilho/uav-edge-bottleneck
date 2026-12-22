@@ -1,12 +1,13 @@
 tile: 640
 sets_root: $SAR_DATA/sets
 runs_root: $SAR_RUNS
+keep_only_best_checkpoint: true
 
 defaults:
   epochs: 80
   batch: 16
   workers: 8
-  cache: disk
+  cache: false
   close_mosaic: 10
   patience: 1000
   amp: true

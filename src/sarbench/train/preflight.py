@@ -48,6 +48,12 @@ def check_environment(report: Report, min_free_gb: float) -> None:
         report.fact("free_gb_at_SAR_RUNS", round(free_gb, 1))
         if free_gb < min_free_gb:
             report.problem(f"only {free_gb:.0f} GB free at $SAR_RUNS; the plan needs about {min_free_gb:.0f} GB")
+    if Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists() and Path("/mnt/c").is_dir():
+        host_free_gb = shutil.disk_usage("/mnt/c").free / 1e9
+        report.fact("free_gb_on_windows_C", round(host_free_gb, 1))
+        if host_free_gb < min_free_gb:
+            report.problem(f"only {host_free_gb:.0f} GB free on the Windows C: drive that holds the WSL disk; "
+                           f"the plan needs about {min_free_gb:.0f} GB")
 
 
 def check_git(report: Report) -> None:
@@ -160,7 +166,7 @@ def main(argv=None) -> int:
     parser.add_argument("--train", type=Path, default=Path("configs/train.yaml"))
     parser.add_argument("--models", type=Path, default=Path("configs/models.yaml"))
     parser.add_argument("--tier", nargs="*", default=["A", "X", "B", "X2"])
-    parser.add_argument("--min-free-gb", type=float, default=250)
+    parser.add_argument("--min-free-gb", type=float, default=120)
     parser.add_argument("--min-gpu-memory-gb", type=float, default=11)
     parser.add_argument("--burn-in-s", type=float, default=60)
     parser.add_argument("--out", type=Path, default=Path("results/env/train_preflight.json"))

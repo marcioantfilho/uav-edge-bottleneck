@@ -294,7 +294,7 @@ The Jetson is not suited to training (tens of times slower than a desktop GPU, 8
 |---|---|
 | GPU | 12 GB (RTX 5070; smaller batches for the DETRs) |
 | Time | ~218 GPU-h (tiers A, X, B and X2) |
-| Disk | ~250 GB (raw datasets ~15 GB, tiles, checkpoints) |
+| Disk | ~80 GB: raw datasets 30 GB, tiles and views 6 GB, environment 10 GB, runs ~25 GB (only the best checkpoint of each run is kept); the preflight asks for 120 GB free, and under WSL it also checks the Windows drive that holds the WSL disk |
 | Software | NVIDIA driver for Blackwell; PyTorch ≥ 2.7 built for CUDA ≥ 12.8 (the RTX 5070 is `sm_120`, which older builds do not include); venv with `requirements/train.txt`; versions frozen in `requirements/train.lock` before tier A |
 
 Setup of the training server, in order (nothing is trained until the preflight says OK):
@@ -633,4 +633,5 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-22 | Path check requires ≥ 1000 Mbit/s on both cable links; the unshaped-cable results of the first pilot are discarded | The laptop cable renegotiated at 10 Mbit/s after being re-plugged, so "C0" measured 9.4 Mbit/s |
 | 2026-12-22 | Training server pins: D-FINE `c09540b2475cc6eff45b1e1322bbb28eea19bb26`, DEIMv2 `50b1f3e0db2a748d9bf3bd7a75a471abbbac9083`; both run on torch 2.11.0+cu128 | DEIMv2's requirements pin torch 2.5.1, which has no `sm_120` build for the RTX 5070; its other requirements are the same as D-FINE's |
 | 2026-12-22 | DEIMv2 license corrected to the non-commercial DEIMv2 License | The repository's LICENSE.md is not Apache-2.0; academic research and benchmarking are allowed, commercial use is not |
+| 2026-12-22 | Ultralytics `cache: disk` turned off; after each run only the best checkpoint is kept (logs, curves and ONNX stay); interrupted runs keep no checkpoint | The disk cache (~71 GB of decoded tiles) and the periodic DETR checkpoints (~75 GB) left about 45 GB of margin on the training server; neither changes pixels, recipe or results |
 | 2026-12-22 | RF-DETR is exported with a dynamic batch axis; the exporter and the engine builder stop when a model configured for batch > 1 has a fixed batch | The COCO smoke found the RF-DETR ONNX fixed at batch 1, and the builder silently made a "b8" engine that only accepted batch 1 |

@@ -158,6 +158,19 @@ def env_versions() -> dict:
     return versions
 
 
+def prune_checkpoints(train_dir: Path, keep: Path | None) -> int:
+    """Deletes every .pt/.pth file under train_dir except keep; returns the bytes freed."""
+    if not train_dir.is_dir():
+        return 0
+    keep_resolved = keep.resolve() if keep else None
+    freed = 0
+    for path in sorted(train_dir.rglob("*")):
+        if path.suffix in (".pt", ".pth") and path.is_file() and not path.is_symlink() and path.resolve() != keep_resolved:
+            freed += path.stat().st_size
+            path.unlink()
+    return freed
+
+
 def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     from ..export.export_onnx import export
     model_config = models_config["models"][job["model"]]
@@ -169,6 +182,8 @@ def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     if run_dir.exists():
         stale = run_dir.with_name(run_dir.name + f"_interrupted_{time.strftime('%Y%m%dT%H%M%S')}")
         shutil.move(str(run_dir), stale)
+        if config.get("keep_only_best_checkpoint", True):
+            prune_checkpoints(stale / "train", None)
     run_dir.mkdir(parents=True)
     time_start = time.time()
     record = {**job, "framework": model_config["framework"], "smoke": smoke, "set_dir": str(set_dir),
@@ -192,6 +207,8 @@ def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     copy_layer_groups(onnx_path, fp16_path)
     copy_layer_groups(onnx_path, folded_path)
     record["onnx_fp16_u8"] = str(folded_path)
+    if config.get("keep_only_best_checkpoint", True):
+        record["pruned_checkpoints_gb"] = round(prune_checkpoints(run_dir / "train", best) / 1e9, 2)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     (run_dir / "DONE").write_text(json.dumps(record, indent=2))
     runs_csv = expand(config["runs_root"]) / "runs.csv"
