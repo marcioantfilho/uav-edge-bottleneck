@@ -506,7 +506,7 @@ laptop ("drone") ──cable (sar-wired)──┐
          └──────Wi-Fi (sar-wifi)── lab router/AP ──cable── Jetson (enP8p1s0, 192.168.250.2/24)
 ```
 
-- The Orin Nano has one Ethernet port, so everything goes through the lab router.
+- The Orin Nano has one Ethernet port, so everything goes through the lab router. The Wi-Fi network used by the laptop must be served by **the same router** whose LAN port holds the Jetson cable (the lab has several similar routers; check that the laptop's DHCP address on the cable and on the Wi-Fi share a subnet). The study uses the `S8_5Ghz` network (5 GHz, channel 36, 80 MHz).
 - Laptop: profiles `sar-wired` (192.168.250.10/24) and `sar-wifi` (192.168.250.11/24), with no gateway and no IPv6, never active at the same time (`sudo bash scripts/laptop_setup.sh <SSID>`).
 - Jetson: profile `sar-edge` (192.168.250.2/24 on `enP8p1s0`, no gateway, no IPv6); its DHCP wired profile is turned off so the cable does not get a second 10.0.0.x address. Its Wi-Fi stays on the lab network for management only.
 - The campaign reaches the board over SSH as `root` (it runs the shaper and the receiver); `jetson_link_setup.sh` installs the laptop key.
@@ -624,3 +624,5 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-21 | `numpy<2` on the Jetson; IPv4 preferred in `/etc/gai.conf` | numpy 2 breaks the JetPack OpenCV; the board has no IPv6 route |
 | 2026-12-22 | Ultralytics ONNX: only the batch axis stays dynamic; height and width are pinned to 640 after export | `dynamic=True` also frees height and width, and AutoCast's reference run then breaks the graph (found by the COCO-weight pilot on the Jetson) |
 | 2026-12-22 | Pilot with COCO weights (YOLO11s, D-FINE-S) kept outside the repository and the results | Validates export → FP16 → fold → engine → bench with real networks before training; not used in the paper |
+| 2026-12-22 | E2-J Wi-Fi network: `S8_5Ghz`, served by the router that holds the Jetson cable | The first network tried came from another router on a separate subnet, so the Wi-Fi path could not reach the board; checked by gateway MAC and BSSID |
+| 2026-12-22 | Link checks with real traffic: cable 941 Mbit/s, Wi-Fi 395 Mbit/s unshaped; HTB at 2/5/10/20/50 Mbit/s gives about 95% of the nominal rate on both paths | TCP/IP header overhead; the analysis uses the iperf3-measured B of each condition |

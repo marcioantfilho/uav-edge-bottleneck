@@ -2,7 +2,7 @@
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
-SSID=${1:-INTELBRAS-PEDALab_5G}
+SSID=${1:-S8_5Ghz}
 WIRED_IF=${SAR_WIRED_IF:-enp1s0}
 WIFI_IF=${SAR_WIFI_IF:-wlp0s20f3}
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,7 +35,7 @@ nmcli con modify sar-wifi connection.interface-name "$WIFI_IF" 802-11-wireless.b
   connection.autoconnect no
 
 echo "== 4. autoconnect off for other profiles of this router"
-SSID_BASE=${SSID%_5G}
+SSID_BASE=${SSID%_5G*}
 nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-11-wireless"{print $1}' | while read -r profile_name; do
   [[ "$profile_name" == sar-wifi ]] && continue
   profile_ssid=$(nmcli -g 802-11-wireless.ssid con show id "$profile_name")
