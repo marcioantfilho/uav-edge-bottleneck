@@ -55,6 +55,8 @@ def main() -> int:
     meta = {"model": args.model, "onnx": str(args.onnx), "tiles": str(args.tiles), "n": len(calibration), "seed": args.seed,
             "method": args.method, "high_precision": args.high_precision, "out": str(args.out)}
     args.out.with_suffix(".json").write_text(json.dumps(meta, indent=2))
+    from .sidecars import copy_layer_groups
+    copy_layer_groups(args.onnx, args.out)
     print(json.dumps(meta))
     return 0
 

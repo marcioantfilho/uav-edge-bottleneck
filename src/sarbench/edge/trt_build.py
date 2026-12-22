@@ -90,7 +90,7 @@ def build(args, spec: dict) -> dict:
         completed = subprocess.run(command, stdout=handle, stderr=subprocess.STDOUT)
     if completed.returncode != 0 or not engine.exists():
         raise SystemExit(f"STOP: trtexec failed ({completed.returncode}); see {log}")
-    record = {"engine": str(engine), "engine_sha256": sha256(engine), "onnx": str(args.onnx),
+    record = {"engine": str(engine.resolve()), "engine_sha256": sha256(engine), "onnx": str(args.onnx.resolve()),
            "onnx_sha256": sha256(args.onnx), "precision": args.precision, "max_batch": args.max_batch,
            "build_s": round(time.time() - time_start, 1), "cmd": command, "inputs": inputs, "model": args.model,
            "onnx_precision": onnx_precision}

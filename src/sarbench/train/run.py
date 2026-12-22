@@ -188,6 +188,9 @@ def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     from ..export.fold_preprocess import fold
     folded_path = run_dir / "model_fp16_u8.onnx"
     onnx.save(fold(onnx.load(str(fp16_path)), model_config.get("normalize", "unit")), str(folded_path))
+    from ..export.sidecars import copy_layer_groups
+    copy_layer_groups(onnx_path, fp16_path)
+    copy_layer_groups(onnx_path, folded_path)
     record["onnx_fp16_u8"] = str(folded_path)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     (run_dir / "DONE").write_text(json.dumps(record, indent=2))

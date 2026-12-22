@@ -7,6 +7,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from .sidecars import copy_layer_groups
+
 FLOAT_TYPES = {1: "fp32", 10: "fp16", 16: "bf16"}
 
 
@@ -48,6 +50,7 @@ def convert(onnx_path: Path, out_path: Path) -> dict:
         raise SystemExit(f"STOP: AutoCast failed; see {out_path.with_suffix('.autocast.log')}")
     summary = {"command": command, "source": precision_summary(onnx_path), "result": precision_summary(out_path)}
     out_path.with_suffix(".precision.json").write_text(json.dumps(summary, indent=2))
+    copy_layer_groups(onnx_path, out_path)
     return summary
 
 

@@ -258,7 +258,7 @@ Each model goes through 1 epoch → ONNX → FP16 engine on the Jetson → parit
 
 1. **YOLO26s** with `export_nms: false`: is the output (1, K, 6)? The paper must state which head was used.
 2. **Does RF-DETR-S accept `resolution=640`?** The default is 512; if 640 is rejected, 672 is used (640 tiles are padded to 672, not resized). Check the person index in the exported logits.
-3. **D-FINE and DEIMv2**: pin the repository commits; check the DEIMv2 normalization; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs.
+3. **D-FINE and DEIMv2**: pin the repository commits; check the DEIMv2 normalization; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs. The repository's `tools/deployment/export_onnx.py` traces with batch 32 and calls `torch.onnx.export` without `dynamo=False`; with recent torch (the default exporter is now dynamo) it needs `dynamo=False`, recorded as a local patch with the pinned commit.
 4. **Parity**: the ONNX AP50 in our pipeline is within 1 point of the framework's validation AP50, and the FP16 engine within 1 point of the ONNX. The RF-DETR paper reports naive FP16 of D-FINE dropping AP to 0.5 until the export was fixed.
 5. **Faster R-CNN**: data-dependent output shapes do not run in our TensorRT runner. On the Jetson it runs with ONNX Runtime CUDA if a wheel exists for this JetPack; otherwise it stays as an accuracy reference only.
 6. **Size classes**: the parameter counts of the smoke exports (`model.size.json`) are checked against the declared pairs of section 5.1. A pair that falls apart is recorded in the decision log before tier A, never after the results.
@@ -622,3 +622,5 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-21 | Precision written into the ONNX (AutoCast FP16, ModelOpt INT8 with FP16 for non-quantized layers); `trt_build` checks it | TensorRT 11.4 on JetPack 7.2 is strongly typed and has no `--fp16`/`--int8` flags; one conversion path for every model keeps the precision comparison fair |
 | 2026-12-21 | Preprocessing folded into the engine (uint8 NHWC input) for all models; CPU preprocessing kept as the `cpu_preprocess` ablation | The smoke run showed CPU float conversion and normalization at ~196 ms per frame against ~14 ms of network; outputs are bit-identical |
 | 2026-12-21 | `numpy<2` on the Jetson; IPv4 preferred in `/etc/gai.conf` | numpy 2 breaks the JetPack OpenCV; the board has no IPv6 route |
+| 2026-12-22 | Ultralytics ONNX: only the batch axis stays dynamic; height and width are pinned to 640 after export | `dynamic=True` also frees height and width, and AutoCast's reference run then breaks the graph (found by the COCO-weight pilot on the Jetson) |
+| 2026-12-22 | Pilot with COCO weights (YOLO11s, D-FINE-S) kept outside the repository and the results | Validates export → FP16 → fold → engine → bench with real networks before training; not used in the paper |

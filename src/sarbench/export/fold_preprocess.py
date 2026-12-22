@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
+from .sidecars import copy_layer_groups
+
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PREFIX = "/sar_preprocess/"
@@ -63,10 +65,7 @@ def main() -> int:
     model = fold(onnx.load(str(args.onnx)), spec.get("normalize", "unit"))
     onnx.checker.check_model(model)
     onnx.save(model, str(args.out))
-    for suffix in (".groups.json",):
-        source = args.onnx.with_suffix(suffix)
-        if source.exists():
-            args.out.with_suffix(suffix).write_text(source.read_text())
+    copy_layer_groups(args.onnx, args.out)
     record = {"source": str(args.onnx), "out": str(args.out), "normalize": spec.get("normalize", "unit"), "input": "uint8 NHWC"}
     args.out.with_suffix(".fold.json").write_text(json.dumps(record, indent=2))
     print(json.dumps(record))

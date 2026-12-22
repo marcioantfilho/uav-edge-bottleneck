@@ -25,8 +25,22 @@ def _ultralytics(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
         export_options["nms"] = model_config["export_nms"]
     path = Path(model.export(**export_options))
     shutil.move(str(path), out_path)
+    pin_spatial_dims(out_path, model_config["input_size"])
     write_ultralytics_groups(model, out_path)
     return out_path
+
+
+def pin_spatial_dims(onnx_path: Path, input_size: int) -> None:
+    """Ultralytics' dynamic export also frees height and width; only the batch axis may stay dynamic."""
+    import onnx
+    model = onnx.load(str(onnx_path))
+    for graph_input in model.graph.input:
+        dims = graph_input.type.tensor_type.shape.dim
+        if len(dims) == 4:
+            for axis in (2, 3):
+                dims[axis].Clear()
+                dims[axis].dim_value = input_size
+    onnx.save(model, str(onnx_path))
 
 
 def write_ultralytics_groups(model, out_path: Path) -> None:
