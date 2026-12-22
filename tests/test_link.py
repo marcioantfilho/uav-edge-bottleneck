@@ -4,7 +4,9 @@ from pathlib import Path
 
 import helpers  # noqa: F401  (adds src to sys.path)
 
-from sarbench.link.campaign import Board
+import tempfile
+
+from sarbench.link.campaign import Board, free_probe_label
 
 
 class TestBoard(unittest.TestCase):
@@ -12,6 +14,17 @@ class TestBoard(unittest.TestCase):
     def test_campaign_methods_belong_to_board(self):
         for method in ("ssh", "shaper", "link_mac", "neighbor_mac", "ensure_iperf", "start_receiver", "stop_receiver"):
             self.assertTrue(callable(getattr(Board, method, None)), method)
+
+
+class TestProbeLabels(unittest.TestCase):
+
+    def test_resumed_campaign_takes_next_free_label(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out_dir = Path(folder)
+            self.assertEqual(free_probe_label(out_dir, "b1_C0_a1"), "b1_C0_a1")
+            (out_dir / "probes").mkdir()
+            (out_dir / "probes" / "b1_C0_a1_start_summary.json").write_text("{}")
+            self.assertEqual(free_probe_label(out_dir, "b1_C0_a1"), "b1_C0_a1r2")
 
 
 class TestNoDeadCode(unittest.TestCase):

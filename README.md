@@ -414,6 +414,7 @@ Jetson Orin Nano Super Developer Kit, 8 GB, NVMe, fan. State checked on 2026-12-
 | CUDA / TensorRT | 13.2 / **11.4.1** |
 | Python | 3.12.3, OpenCV 4.8.0, numpy 1.26.4 |
 | Power modes | 0 = 15W, 1 = 25W, 2 = MAXN_SUPER (the board was in 25W on 2026-12-21; `jetson_setup.sh` sets MAXN_SUPER) |
+| Fan | default `nvfancontrol` profile "quiet" (PWM 80/255): the idle board stayed at 51–52 °C, above the 50 °C start rule. With `jetson_clocks --fan` (PWM 255) it reaches 43 °C in under 2 min; every measurement runs with the fan at full speed |
 | Network | Wi-Fi `wlP1p1s0`; wired `enP8p1s0` |
 | Tools | trtexec, tegrastats, iperf3, tc, ethtool present; user `pedal` with passwordless sudo |
 | Kernel traffic control | **no `sch_netem`, no `cls_matchall`** (not built in L4T 6.8.12-tegra); HTB, TBF, u32 and ingress built in; `ifb` and `act_mirred` as modules |
@@ -626,3 +627,5 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-22 | Pilot with COCO weights (YOLO11s, D-FINE-S) kept outside the repository and the results | Validates export → FP16 → fold → engine → bench with real networks before training; not used in the paper |
 | 2026-12-22 | E2-J Wi-Fi network: `S8_5Ghz`, served by the router that holds the Jetson cable | The first network tried came from another router on a separate subnet, so the Wi-Fi path could not reach the board; checked by gateway MAC and BSSID |
 | 2026-12-22 | Link checks with real traffic: cable 941 Mbit/s, Wi-Fi 395 Mbit/s unshaped; HTB at 2/5/10/20/50 Mbit/s gives about 95% of the nominal rate on both paths | TCP/IP header overhead; the analysis uses the iperf3-measured B of each condition |
+| 2026-12-22 | Fan at full speed (`jetson_clocks --fan`) for every E1-J and E2-J measurement; the 50 °C start rule is kept | With the default quiet fan profile the idle board never went below 51 °C, so every run would have waited 20 min and been flagged invalid |
+| 2026-12-22 | Link campaign: resumed runs take the next free probe label; stale receivers are stopped before a new one starts | Found by the first end-to-end E2-J pilot: a restart after a crash stopped on an existing probe file, and an orphan receiver kept the port busy |

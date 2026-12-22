@@ -61,8 +61,9 @@ class Board:
 
     def stop_receiver(self) -> None:
         pid = f"{self.board_config['log_dir']}/receiver.pid"
-        self.ssh(f"[ -f {pid} ] && kill $(cat {pid}) 2>/dev/null; rm -f {pid}; sleep 2; "
-                 f"pgrep -f sarbench.link.receiver && echo STILL || true", check=False)
+        # Also ends receivers left behind by an interrupted run, which would keep the port busy.
+        self.ssh(f"[ -f {pid} ] && kill $(cat {pid}) 2>/dev/null; rm -f {pid}; pkill -f '[s]arbench.link.receiver'; sleep 2; "
+                 f"pkill -9 -f '[s]arbench.link.receiver'; true", check=False)
 
 
 def neighbor_from_json(text: str) -> str | None:
@@ -103,6 +104,15 @@ def verify_path(config: dict, board: Board, medium: str) -> dict:
     if problems:
         raise RuntimeError("path check failed: " + "; ".join(problems) + f"\n{json.dumps(path)}")
     return path
+
+
+def free_probe_label(out_dir: Path, base: str) -> str:
+    """Probe files are never overwritten, so a campaign resumed after a crash takes the next unused label."""
+    label, retry = base, 1
+    while (out_dir / "probes" / f"{label}_start_summary.json").exists():
+        retry += 1
+        label = f"{base}r{retry}"
+    return label
 
 
 def probe(config: dict, label: str, out_dir: Path) -> float:
@@ -206,7 +216,7 @@ def run(config: dict) -> None:
                     break
                 condition = conditions[condition_name]
                 set_path(config, board, condition)
-                label = f"b{block}_{condition_name}_a{attempt}"
+                label = free_probe_label(out_dir, f"b{block}_{condition_name}_a{attempt}")
                 goodput_start = probe(config, label + "_start", out_dir)
                 done_now = []
                 for model in dict.fromkeys(pending_item["model"] for pending_item in pending):

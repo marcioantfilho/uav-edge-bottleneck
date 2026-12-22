@@ -59,7 +59,7 @@ if grep -q "NAME=MAXN_SUPER" /etc/nvpmodel.conf 2>/dev/null; then
 else
   echo "MAXN_SUPER not listed: check the Super configuration of this JetPack (README, section 8)"
 fi
-jetson_clocks || true
+jetson_clocks --fan || true   # fan at full speed: the default quiet profile keeps the idle board above 50 C
 nvpmodel -q | tee -a "$ENV_OUT"
 chown -R "$OWNER": "$REPO/results" "$REPO/.venv"
 

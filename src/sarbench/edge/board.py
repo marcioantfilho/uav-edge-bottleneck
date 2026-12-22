@@ -66,7 +66,8 @@ def set_mode(name: str) -> str:
 
 
 def lock_clocks() -> str:
-    return run_command(["jetson_clocks"], timeout=60)
+    """Locks clocks and runs the fan at full speed: with the default "quiet" fan profile the idle board sits above 50 C."""
+    return run_command(["jetson_clocks", "--fan"], timeout=60)
 
 
 def environment() -> dict:
@@ -96,7 +97,10 @@ def _fan() -> dict:
 
 
 def cool_down(cool_to: float, timeout_s: float) -> dict:
+    if any(pwm < 255 for pwm in _fan().values()):
+        lock_clocks()
     time_start = time.time()
     while (hottest_c := hottest()) > cool_to and time.time() - time_start < timeout_s:
         time.sleep(5)
-    return {"cooldown_s": round(time.time() - time_start, 1), "start_max_temp_c": hottest_c, "cooled_ok": hottest_c <= cool_to}
+    return {"cooldown_s": round(time.time() - time_start, 1), "start_max_temp_c": hottest_c, "cooled_ok": hottest_c <= cool_to,
+            "fan_pwm": _fan()}
