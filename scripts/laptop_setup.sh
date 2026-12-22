@@ -44,6 +44,12 @@ nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-11-wireless"{print $1}' | whi
   fi
 done
 
+echo "== 4b. DHCP autoconnect off for other wired profiles (the cable must carry only sar-wired)"
+nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-3-ethernet"{print $1}' | while read -r profile_name; do
+  [[ "$profile_name" == sar-wired ]] && continue
+  nmcli con modify id "$profile_name" connection.autoconnect no && echo "   $profile_name: autoconnect off"
+done
+
 echo "== 5. ARP answered only by the interface that owns the address"
 printf 'net.ipv4.conf.all.arp_ignore = 1\nnet.ipv4.conf.all.arp_announce = 2\n' > /etc/sysctl.d/90-sarbench-link.conf
 sysctl -q -p /etc/sysctl.d/90-sarbench-link.conf
