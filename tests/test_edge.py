@@ -57,5 +57,23 @@ class TestBenchPlan(unittest.TestCase):
         self.assertAlmostEqual(summary["fps_sequential"], 10.0)
 
 
+
+class TestBatchAxis(unittest.TestCase):
+
+    def test_static_input_refuses_batch_engine(self):
+        from sarbench.edge.trt_build import shape_args
+        with self.assertRaises(SystemExit):
+            shape_args({"input_u8": [1, 640, 640, 3]}, 640, 8, None)
+
+    def test_static_input_allowed_for_batch_one(self):
+        from sarbench.edge.trt_build import shape_args
+        self.assertEqual(shape_args({"images": [1, 3, 640, 640]}, 640, 1, None), [])
+
+    def test_dynamic_input_gets_profiles(self):
+        from sarbench.edge.trt_build import shape_args
+        args = shape_args({"input_u8": ["batch", 640, 640, 3]}, 640, 8, None)
+        self.assertEqual(args[-1], "--maxShapes=input_u8:8x640x640x3")
+
+
 if __name__ == "__main__":
     unittest.main()

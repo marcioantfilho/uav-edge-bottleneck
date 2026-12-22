@@ -43,6 +43,20 @@ def pin_spatial_dims(onnx_path: Path, input_size: int) -> None:
     onnx.save(model, str(onnx_path))
 
 
+def check_batch_axis(onnx_path: Path, max_batch: int) -> None:
+    import onnx
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    initializer_names = {tensor.name for tensor in model.graph.initializer}
+    for graph_input in model.graph.input:
+        dims = graph_input.type.tensor_type.shape.dim
+        if graph_input.name in initializer_names or len(dims) != 4:
+            continue
+        if max_batch > 1 and not dims[0].dim_param and dims[0].dim_value > 0:
+            raise SystemExit(f"STOP: {onnx_path} input {graph_input.name} has a fixed batch of {dims[0].dim_value}, "
+                             f"but the model is configured for max_batch {max_batch}")
+        return
+
+
 def write_ultralytics_groups(model, out_path: Path) -> None:
     from ..edge.layer_profile import ultralytics_rules
     n_backbone = len(model.model.yaml["backbone"])
@@ -57,7 +71,7 @@ def _rfdetr(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
     model_class = getattr(rfdetr, model_config["class"])
     model = model_class(pretrain_weights=str(checkpoint), resolution=model_config["input_size"])
     export_dir = out_path.parent / "rfdetr_export"
-    model.export(output_dir=str(export_dir))
+    model.export(output_dir=str(export_dir), dynamic_batch=model_config.get("max_batch", 1) > 1)
     exported = next(export_dir.glob("*.onnx"))
     shutil.move(str(exported), out_path)
     return out_path
@@ -116,6 +130,7 @@ def export(name: str, model_config: dict, checkpoint: Path, out_path: Path) -> P
     path = EXPORTERS[model_config["framework"]](model_config, Path(checkpoint), out_path)
     import onnx
     onnx.checker.check_model(str(path))
+    check_batch_axis(path, model_config.get("max_batch", 1))
     from .model_size import write_size
     print(json.dumps(write_size(path)))
     return path

@@ -57,6 +57,9 @@ def shape_args(inputs: dict, input_size: int, max_batch: int, orig_size_input: s
     image_input = next(name for name, dims in inputs.items() if len(dims) == 4)
     dynamic = isinstance(inputs[image_input][0], str) or inputs[image_input][0] in (0, -1)
     if not dynamic:
+        if max_batch > 1:
+            raise SystemExit(f"STOP: {image_input} has a fixed batch of {inputs[image_input][0]}; "
+                             f"export the ONNX with a dynamic batch axis to build a batch-{max_batch} engine")
         return []
     def shape_spec(batch):
         return shapes_spec(inputs, batch, input_size, orig_size_input)
