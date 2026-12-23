@@ -57,6 +57,101 @@ def check_batch_axis(onnx_path: Path, max_batch: int) -> None:
         return
 
 
+def _probe_inputs(model, input_size: int):
+    import numpy as np
+    from onnx import TensorProto
+    initializer_names = {tensor.name for tensor in model.graph.initializer}
+    image_input = next(tensor for tensor in model.graph.input if tensor.name not in initializer_names)
+    if image_input.type.tensor_type.elem_type != TensorProto.FLOAT:
+        raise SystemExit("STOP: inline_static_ifs expects a float32 image input")
+    shape = [dim.dim_value or 1 for dim in image_input.type.tensor_type.shape.dim]
+    shape[-2:] = [input_size, input_size]
+    random = np.random.RandomState(0)
+    return image_input.name, [np.zeros(shape, np.float32), random.rand(*shape).astype(np.float32),
+                              (random.rand(*shape) * 0.5 + 0.25).astype(np.float32)]
+
+
+def _run(model, feeds: dict, extra_outputs: list[str] = ()):
+    import onnx
+    import onnxruntime
+    probe = onnx.ModelProto()
+    probe.CopyFrom(model)
+    for name in extra_outputs:
+        probe.graph.output.append(onnx.helper.make_empty_tensor_value_info(name))
+    session = onnxruntime.InferenceSession(probe.SerializeToString(), providers=["CPUExecutionProvider"])
+    return session.run(None, feeds)
+
+
+def _inline_branch(graph, if_node, branch, prefix: str) -> list:
+    """The nodes of one If branch, renamed into the enclosing graph, ending in Identities onto the If outputs."""
+    import onnx
+    local = {tensor.name for tensor in branch.initializer}
+    local |= {output for node in branch.node for output in node.output if output}
+    rename = {name: f"{prefix}/{name}" for name in local}
+    for tensor in branch.initializer:
+        moved = onnx.TensorProto()
+        moved.CopyFrom(tensor)
+        moved.name = rename[tensor.name]
+        graph.initializer.append(moved)
+    nodes = []
+    for index, node in enumerate(branch.node):
+        if any(attribute.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS) for attribute in node.attribute):
+            raise SystemExit(f"STOP: {if_node.name} has a nested subgraph; inline it by hand")
+        copy = onnx.NodeProto()
+        copy.CopyFrom(node)
+        copy.name = f"{prefix}/{node.name or node.op_type + str(index)}"
+        copy.input[:] = [rename.get(name, name) for name in node.input]
+        copy.output[:] = [rename.get(name, name) for name in node.output]
+        nodes.append(copy)
+    for branch_output, if_output in zip(branch.output, if_node.output):
+        nodes.append(onnx.helper.make_node("Identity", [rename.get(branch_output.name, branch_output.name)], [if_output],
+                                           name=f"{prefix}/output_{if_output}"))
+    return nodes
+
+
+def inline_static_ifs(onnx_path: Path, input_size: int) -> int:
+    """Replaces top-level If nodes whose condition is fixed for the fixed input size by the branch they always take.
+
+    ModelOpt AutoCast cannot convert graphs with If subgraphs (torchvision's RPN exports two). The rewrite is checked:
+    every condition must be the same for three different inputs, and the outputs must be identical afterwards.
+    """
+    import numpy as np
+    import onnx
+    model = onnx.load(str(onnx_path))
+    if_nodes = [node for node in model.graph.node if node.op_type == "If"]
+    if not if_nodes:
+        return 0
+    image_name, probes = _probe_inputs(model, input_size)
+    conditions = [_run(model, {image_name: probe}, [node.input[0] for node in if_nodes])[-len(if_nodes):] for probe in probes]
+    taken = []
+    for index, node in enumerate(if_nodes):
+        values = {bool(np.asarray(run[index]).item()) for run in conditions}
+        if len(values) != 1:
+            raise SystemExit(f"STOP: the condition of {node.name} depends on the input; it cannot be inlined")
+        taken.append(values.pop())
+    reference = [_run(model, {image_name: probe}) for probe in probes]
+    rewritten = []
+    for node in model.graph.node:
+        if node.op_type == "If":
+            branch_name = "then_branch" if taken[if_nodes.index(node)] else "else_branch"
+            branch = next(attribute.g for attribute in node.attribute if attribute.name == branch_name)
+            rewritten.extend(_inline_branch(model.graph, node, branch, f"/inlined/{node.name}"))
+        else:
+            rewritten.append(node)
+    del model.graph.node[:]
+    model.graph.node.extend(rewritten)
+    onnx.checker.check_model(model)
+    for probe, expected in zip(probes, reference):
+        for got, want in zip(_run(model, {image_name: probe}), expected):
+            if got.shape != want.shape or not np.array_equal(got, want):
+                raise SystemExit(f"STOP: inlining the If nodes of {onnx_path} changed the outputs")
+    onnx.save(model, str(onnx_path))
+    onnx_path.with_suffix(".inlined_ifs.json").write_text(json.dumps(
+        {"inlined": [{"node": node.name, "branch": "then" if flag else "else"} for node, flag in zip(if_nodes, taken)],
+         "outputs_identical_on_probes": len(probes)}, indent=2))
+    return len(if_nodes)
+
+
 def write_ultralytics_groups(model, out_path: Path) -> None:
     from ..edge.layer_profile import ultralytics_rules
     n_backbone = len(model.model.yaml["backbone"])
@@ -117,6 +212,7 @@ def _torchvision(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
     torch.onnx.export(BatchOneWrapper(model), torch.rand(1, 3, input_size, input_size), str(out_path), opset_version=OPSET,
                       input_names=["images"], output_names=["boxes", "labels", "scores"],
                       dynamic_axes={"boxes": {0: "n"}, "labels": {0: "n"}, "scores": {0: "n"}}, dynamo=False)
+    inline_static_ifs(out_path, input_size)
     return out_path
 
 

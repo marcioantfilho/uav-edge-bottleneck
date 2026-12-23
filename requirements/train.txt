@@ -11,3 +11,4 @@ numpy
 opencv-python-headless
 pyyaml
 pycocotools
+faster-coco-eval>=1.7.2,<1.8
