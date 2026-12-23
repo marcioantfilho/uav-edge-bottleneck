@@ -20,11 +20,7 @@ comparisons:
     model_a: yolo11s
     model_b: yolo26s
     requires_same_size_class: true
-  - id: C4
-    factor: foundation-model backbone inside the D-FINE lineage (HGNetv2 vs DINOv3)
-    model_a: dfine_s
-    model_b: deimv2_s
-    requires_same_size_class: true
+  # C4 (D-FINE-S vs DEIMv2-S) was dropped on 2026-12-23: DEIMv2 is not under an OSI-approved license (README, model rule)
   - id: C5
     factor: scale inside the YOLO family (where the bottleneck moves as compute grows)
     model_a: yolo11s

@@ -84,6 +84,7 @@ models:
       backbone: "/backbone/"
       head_decoder: "/transformer/|class_embed|bbox_embed|enc_out|refpoint|query_feat"
   deimv2_s:
+    excluded: "not in the study: the DEIMv2 License is not OSI-approved (non-commercial only); kept for future work"
     family: detr-dinov3
     framework: dfine
     repo_dir: $SAR_CODE/DEIMv2

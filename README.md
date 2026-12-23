@@ -63,7 +63,7 @@ Environment variables used by the configs:
 |---|---|---|
 | `SAR_DATA` | data folder: `raw/<dataset>`, `derived/`, `tiles/`, `sets/` | all |
 | `SAR_RUNS` | training runs (checkpoints, ONNX, `DONE` files) | training server |
-| `SAR_CODE` | third-party checkouts (`D-FINE`, `DEIMv2`) and their weights (`weights/`) | training server |
+| `SAR_CODE` | third-party checkouts (`D-FINE`) and their weights (`weights/`) | training server |
 
 ## 4. Data
 
@@ -193,19 +193,19 @@ All start from weights pre-trained on COCO only and are fine-tuned for `person` 
 | A | YOLO11l | one-stage CNN | Ultralytics | none beyond COCO | yolo11l.pt | AGPL-3.0 | `yolo_raw` + NMS |
 | A | RT-DETR-L | transformer | Ultralytics | ImageNet (HGNetv2) | rtdetr-l.pt | AGPL-3.0 | `detr_norm` |
 | A | D-FINE-S | transformer | D-FINE repository | ImageNet (HGNetv2) | dfine_s_coco.pth (no Objects365) | Apache-2.0 | `detr_post` |
-| A | DEIMv2-S | transformer + DINOv3 | DEIMv2 repository | DINOv3 (self-supervised, web scale) | deimv2_dinov3_s_coco.pth + DINOv3 backbone `ckpts/vitt_distill.pt` | DEIMv2 License: non-commercial only (research and benchmarking allowed) | `detr_post` |
 | A | RF-DETR-S | transformer + DINOv2 | pip `rfdetr` | DINOv2 (self-supervised, web scale) | RFDETRSmall (COCO) | Apache-2.0 | `detr_norm` |
 | A | Faster R-CNN R50-FPN v2 | two-stage CNN (reference) | torchvision | ImageNet (ResNet-50) | COCO (DEFAULT) | BSD-3 | `tv_post` (NMS in the graph) |
 | B | YOLOv8s | one-stage CNN | Ultralytics | none beyond COCO | yolov8s.pt | AGPL-3.0 | `yolo_raw` + NMS |
 | B | YOLO12s | CNN with attention | Ultralytics | none beyond COCO | yolo12s.pt | AGPL-3.0 | `yolo_raw` + NMS |
 
+- **Open-source licenses only (OSI-approved)**: the study is about deploying a detector on a search-and-rescue drone's edge computer, which civil-defence agencies, fire brigades or drone integrators would run in operation. A model enters only if its code and its COCO weights are under a license approved by the Open Source Initiative, which allows that use: AGPL-3.0 (Ultralytics), Apache-2.0 (D-FINE, RF-DETR-S) and BSD-3 (torchvision). DEIMv2-S was left out by this rule: the DEIMv2 License allows research but not commercial use. The rule was fixed before any training result (decision log, 2026-12-23).
 - **No Objects365**: weights trained on it follow that dataset's terms, and different pre-training would confound the comparison between families.
-- **Detector pre-training is COCO for every model.** Backbone pre-training is not the same, and it cannot be made the same without retraining backbones; it is therefore a declared factor (comparison C4 below), not a hidden one.
+- **Detector pre-training is COCO for every model.** Backbone pre-training is not the same, and it cannot be made the same without retraining backbones; it is therefore a declared factor, listed per model, not a hidden one. The foundation-model backbone (DINOv2) is represented by RF-DETR-S in comparison C6.
 - **Sizes are measured, not quoted**: the export counts the ONNX parameters of every model with the same code (`model.size.json`), and the size classes of section 5.1 come from those counts.
 - **Recipes**: each architecture uses its own framework's recipe, because a recipe tuned for one is not fair to another (AegisBench). What is the same for all: data, tiles, input size, seeds and evaluation. Comparison C2 removes the recipe question for one pair (section 5.1).
   - Ultralytics YOLO: 80 epochs, batch 16, mosaic off for the last 10, no early stopping.
   - RT-DETR-L: AdamW, lr 1e-4, batch 8, 72 epochs.
-  - D-FINE-S / DEIMv2-S: 72/60 epochs, batch 8; the generated configuration includes the repository's and only changes data, classes (1, id 0) and epochs, with every epoch milestone of the COCO recipe scaled to the new length; fine-tuning uses `-t`.
+  - D-FINE-S: 72 epochs, batch 8; the generated configuration includes the repository's and only changes data, classes (1, id 0) and epochs, with every epoch milestone of the COCO recipe scaled to the new length; fine-tuning uses `-t`.
   - RF-DETR-S: 50 epochs, batch 8 with accumulation 2, lr 1e-4.
   - Faster R-CNN: SGD, lr 0.02 × batch/16, 24 epochs, decay at 2/3 and 8/9, `min_size = max_size = 640` (the torchvision default would upscale the tiles to 800).
 
@@ -222,7 +222,6 @@ The study compares CNNs and transformers on where their time goes at the edge an
 | C1 | YOLO11s | D-FINE-S | CNN vs DETR, both with ImageNet-scale or no extra backbone pre-training | yes |
 | C2 | YOLO11l | RT-DETR-L | CNN vs DETR **inside one framework**: same trainer, augmentation pipeline and export path | yes |
 | C3 | YOLO11s | YOLO26s | NMS vs NMS-free head in the same family (isolates the post-processing stage) | yes |
-| C4 | D-FINE-S | DEIMv2-S | foundation-model backbone (HGNetv2 vs DINOv3) in the same DETR lineage | yes |
 | C5 | YOLO11s | YOLO11l | scale: how the bottleneck moves as compute grows | no |
 | C6 | matched CNN of its class | RF-DETR-S | DINOv2 real-time DETR against the CNN of the class it falls in | yes |
 
@@ -258,7 +257,7 @@ Each model goes through 1 epoch → ONNX → FP16 engine on the Jetson → parit
 
 1. **YOLO26s** with `export_nms: false`: is the output (1, K, 6)? The paper must state which head was used.
 2. **Does RF-DETR-S accept `resolution=640`?** The default is 512; if 640 is rejected, 672 is used (640 tiles are padded to 672, not resized). Check the person index in the exported logits.
-3. **D-FINE and DEIMv2**: pin the repository commits; check the DEIMv2 normalization; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs. The repository's `tools/deployment/export_onnx.py` traces with batch 32 and calls `torch.onnx.export` without `dynamo=False`; with recent torch (the default exporter is now dynamo) it needs `dynamo=False`. The local patches are in `patches/` (`dynamo=False`, and a batch-2 trace input to save memory; the batch axis stays dynamic), and the preflight checks that they are applied.
+3. **D-FINE**: pin the repository commit; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs. The repository's `tools/deployment/export_onnx.py` traces with batch 32 and calls `torch.onnx.export` without `dynamo=False`; with recent torch (the default exporter is now dynamo) it needs `dynamo=False`. The local patches are in `patches/` (`dynamo=False`, and a batch-2 trace input to save memory; the batch axis stays dynamic), and the preflight checks that they are applied.
 4. **Parity**: the ONNX AP50 in our pipeline is within 1 point of the framework's validation AP50, and the FP16 engine within 1 point of the ONNX. The RF-DETR paper reports naive FP16 of D-FINE dropping AP to 0.5 until the export was fixed.
 5. **Faster R-CNN**: data-dependent output shapes do not run in our TensorRT runner. On the Jetson it runs with ONNX Runtime CUDA if a wheel exists for this JetPack; otherwise it stays as an accuracy reference only.
 6. **Size classes**: the parameter counts of the smoke exports (`model.size.json`) are checked against the declared pairs of section 5.1. A pair that falls apart is recorded in the decision log before tier A, never after the results.
@@ -293,7 +292,7 @@ The Jetson is not suited to training (tens of times slower than a desktop GPU, 8
 | Item | Required |
 |---|---|
 | GPU | 12 GB (RTX 5070; smaller batches for the DETRs) |
-| Time | ~311 GPU-h (tiers A, X, B and X2) |
+| Time | ~250 GPU-h (tiers A, X, B and X2) |
 | Disk | ~80 GB: raw datasets 30 GB, tiles and views 6 GB, environment 10 GB, runs ~25 GB (only the best checkpoint of each run is kept); the preflight asks for 120 GB free, and under WSL it also checks the Windows drive that holds the WSL disk |
 | Software | NVIDIA driver for Blackwell; PyTorch ≥ 2.7 built for CUDA ≥ 12.8 (the RTX 5070 is `sm_120`, which older builds do not include); venv with `requirements/train.txt`; versions frozen in `requirements/train.lock` before tier A |
 
@@ -306,11 +305,9 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements/train.txt
 export SAR_DATA=/data/sar SAR_RUNS=/data/sar_runs SAR_CODE=/data/sar_code PYTHONPATH=src
 git clone https://github.com/Peterande/D-FINE $SAR_CODE/D-FINE          # pin the commit in the decision log
-git clone https://github.com/Intellindust-AI-Lab/DEIMv2 $SAR_CODE/DEIMv2 # pin the commit in the decision log
 git -C $SAR_CODE/D-FINE apply $PWD/patches/dfine_export_onnx.patch     # ONNX export: dynamo=False, trace with batch 2
-git -C $SAR_CODE/DEIMv2 apply $PWD/patches/deimv2_export_onnx.patch
-pip install -r $SAR_CODE/D-FINE/requirements.txt -c <(pip freeze | grep -E '^torch(vision)?==')   # DEIMv2's own file pins torch 2.5.1 (no sm_120)
-# COCO weights: $SAR_CODE/weights/dfine_s_coco.pth and deimv2_dinov3_s_coco.pth (links in each repository's README)
+pip install -r $SAR_CODE/D-FINE/requirements.txt -c <(pip freeze | grep -E '^torch(vision)?==')   # keep the cu128 torch
+# COCO weights: $SAR_CODE/weights/dfine_s_coco.pth (link in the D-FINE README)
 rsync -a --info=progress2 pedal@<jetson>:sar_data/raw pedal@<jetson>:sar_data/derived $SAR_DATA/   # ~30 GB, same files and splits
 python -m sarbench.data.verify                    # 9 source files + 13,721 images, by sha256
 python -m sarbench.train.preflight                # git, variables, disk, packages, GPU arch + 60 s fp16 burn-in, repos, weights, data
@@ -326,32 +323,37 @@ tmux new -d -s sar 'python -m sarbench.train.run --tier A X B X2 2>&1 | tee -a $
 tmux attach -t sar     # watch; detach with Ctrl-b d
 ```
 
-### 6.2 Budget (estimates, recalibrated during the smoke phase)
+### 6.2 Budget (measured on the RTX 5070)
 
-Hours per run on the union set (23,379 training tiles of 640 px), on the RTX 5070. D-FINE-S and RF-DETR-S are measured (one-epoch smoke: 12 and 10.5 min per epoch with validation); DEIMv2-S is D-FINE-S's measurement scaled by the old ratio; the CNN and RT-DETR figures are still the earlier estimates (their smoke trains on 2% of the tiles):
+Hours per run on the union set (23,379 training tiles of 640 px, 5,540 validation tiles), measured on 2026-12-23 with each framework's own trainer: steady-state seconds per iteration (median after the first 30) × iterations per epoch, plus the validation pass, × epochs, plus ~5 min of start-up and export.
 
-| Model | h | Model | h |
-|---|---|---|---|
-| YOLO11s | 4 | D-FINE-S | 14.5 |
-| YOLO26s | 4.5 | DEIMv2-S | 17 |
-| YOLO11l | 8 | RT-DETR-L | 8 |
-| YOLOv8s | 4 | RF-DETR-S | 9 |
-| YOLO12s | 5 | Faster R-CNN | 6 |
+| Model | s/iteration (batch) | min/epoch | Epochs | h/run |
+|---|---|---|---|---|
+| YOLOv8s | 0.063 (16) | 1.8 | 80 | 2.5 |
+| YOLO11s | 0.065 (16) | 1.9 | 80 | 2.6 |
+| YOLO26s | 0.079 (16) | 2.3 | 80 | 3.1 |
+| YOLO12s | 0.098 (16) | 2.8 | 80 | 3.8 |
+| YOLO11l | 0.162 (16) | 4.5 | 80 | 6.1 |
+| Faster R-CNN | 0.273 (8) | 15.9 | 24 | 6.5 |
+| RF-DETR-S | (one-epoch smoke) | 10.5 | 50 | 9 |
+| RT-DETR-L | 0.170 (8) | 8.9 | 72 | 10.8 |
+| D-FINE-S | 0.23 (8) | 12 | 72 | 14.5 |
 
-Single datasets cost their share of the union's training tiles (VisDrone 0.39; TinyPerson 0.17; HERIDAL 0.15; SARD 0.30), so one "cross-dataset row" costs ≈ 1 union run.
+D-FINE-S waits 0.012 s per iteration for data (5%), so it is GPU-bound; more data workers would not shorten it. Single datasets cost their share of the union's training tiles (VisDrone 0.39; TinyPerson 0.17; HERIDAL 0.15; SARD 0.30), so one "cross-dataset row" costs ≈ 1 union run.
 
-| Tier | Content | Runs | GPU-h |
-|---|---|---|---|
-| A | 8 models (all of section 5.1's pairs) × union × seeds 0, 1, 2 | 24 | ~213 |
-| X | YOLO11s, D-FINE-S, RF-DETR-S, Faster R-CNN × each dataset alone × seed 0 | 16 | ~34 |
-| B | YOLOv8s, YOLO12s × union × seed 0 (legacy and attention-CNN references) | 2 | ~9 |
-| X2 | YOLO11s, D-FINE-S, RF-DETR-S × each dataset × seeds 1, 2 | 24 | ~56 |
-| S | YOLO11s, D-FINE-S, RF-DETR-S × union × seeds 3, 4 (only under the seed rule) | 6 | ~55 |
-| **Total without S** | | **66** | **~311** |
+| Order | Tier | Content | Runs | GPU-h |
+|---|---|---|---|---|
+| 1 | A, seed 0 | 7 models × union × seed 0: everything the Jetson needs (engines, E1-J, E2-J) | 7 | ~53 |
+| 2 | A, seeds 1–2 | the same 7 models × seeds 1, 2 | 14 | ~105 |
+| 3 | X | YOLO11s, D-FINE-S, RF-DETR-S, Faster R-CNN × each dataset alone × seed 0 | 16 | ~33 |
+| 4 | B | YOLOv8s, YOLO12s × union × seed 0 (legacy and attention-CNN references) | 2 | ~6 |
+| 5 | X2 | YOLO11s, D-FINE-S, RF-DETR-S × each dataset × seeds 1, 2 | 24 | ~53 |
+| — | S | YOLO11s, D-FINE-S, RF-DETR-S × union × seeds 3, 4 (only under the seed rule) | 6 | ~52 |
+| | **Total without S** | | **63** | **~250 (10.4 days)** |
 
-Convergence extensions (section 5.1) are not in this budget; each one costs 25% of the model's tier-A time.
+Convergence extensions (section 5.1) are not in this budget; each one costs 25% of the model's tier-A time (3.6 h per D-FINE-S run, for example).
 
-Tiers run in this order; a tier starts only when the previous one finishes or is skipped.
+The queue runs in the order of the table; a tier starts only when the previous one finishes or is skipped. Seed 0 of every tier-A model comes first so that the Jetson work (engines, accuracy on the board, E1-J, E2-J) starts after ~53 h instead of waiting for all seeds.
 
 ```bash
 python -m sarbench.train.run --config configs/train.yaml --list                           # queue and pending hours
@@ -385,7 +387,7 @@ The seed only changes accuracy; latency depends on the graph, not on the weights
 4. Faster R-CNN leaves E1-J (it stays as an accuracy reference only).
 5. Comparison C6 (RF-DETR-S keeps its tier-A runs but leaves E1-J).
 
-Never cut: tier A with 3 seeds for the models of C1–C4, tier X, E1-J and E2-J.
+Never cut: tier A with 3 seeds for the models of C1–C3 and C5, tier X, E1-J and E2-J.
 
 ## 7. Accuracy evaluation
 
@@ -457,11 +459,11 @@ The bottleneck is located at two levels, with the same engines:
 1. **Pipeline stage** (`sarbench.edge.bench`): decoding, preprocessing, H2D copy, network, D2H copy and post-processing of a whole 4000×3000 frame.
 2. **Inside the network** (`sarbench.edge.layer_profile`): the TensorRT per-layer profile, grouped into backbone, neck/encoder, head/decoder, format conversions (`reformat`) and, in INT8 engines, the quantization of the input image (`input_quantize`), plus the share of GPU time spent in layers left in FP32. For Ultralytics models the groups come from the model's own YAML at export (`model.groups.json`); for the others from the patterns in `models.yaml`. This is where CNNs and transformers are expected to differ most: attention and deformable-attention layers, FP32 fallbacks in FP16/INT8 engines, and conversions between them.
 
-**Campaigns** (`configs/edge.yaml`, 315 runs):
+**Campaigns** (`configs/edge.yaml`, 270 runs):
 
 | Campaign | Engines | Varies | Repeats |
 |---|---|---|---|
-| main | the 7 TensorRT models × FP16/INT8, preprocessing folded | frame set (HERIDAL 4000×3000, VisDrone), batch 1 and 8, power mode (MAXN_SUPER, 15W) | 3 in MAXN_SUPER, 1 in 15W |
+| main | the 6 TensorRT models of tier A (Faster R-CNN is an accuracy reference) × FP16/INT8, preprocessing folded | frame set (HERIDAL 4000×3000, VisDrone), batch 1 and 8, power mode (MAXN_SUPER, 15W) | 3 in MAXN_SUPER, 1 in 15W |
 | batch_scaling | FP16 | batch 1, 2, 4, 8 (HERIDAL, MAXN_SUPER) | 1 |
 | score_floor | FP16 | score threshold 0.001 instead of the operating threshold | 1 |
 | ablation | FP16 | 640/64 tiles, whole frame resized to 640, GPU JPEG decoding | 1 |
@@ -489,7 +491,7 @@ Without folding, the frame is CPU-bound before the network does anything: the fl
 - **Order**: power modes are blocks (switching modes needs time to settle); within each mode and repeat, the order is randomized (seed 0).
 - **Reading the bottleneck**: the stage with the largest median; the sequential rate (1/sum of stages) and the pipeline bound (1/largest stage); inside the network, the largest layer group and the FP32 share; J per frame and J per person found; peak RAM against the 8 GB shared memory.
 - Latency uses the seed-0 engines. FP16 and INT8 accuracy is measured on the Jetson itself, with the same engines.
-- **Size**: 315 runs of 1–3 min plus cooling, ≈ 10–12 h, one night; layer profiles and `trtexec` rebuild checks ≈ 1 h.
+- **Size**: 270 runs of 1–3 min plus cooling, ≈ 9–10 h, one night; layer profiles and `trtexec` rebuild checks ≈ 1 h.
 
 ```bash
 .venv/bin/python -m sarbench.edge.trt_build --model yolo11s --tag yolo11s_s0_u8 \
@@ -554,7 +556,8 @@ systemd-inhibit env PYTHONPATH=src python3 -m sarbench.link.campaign --config co
 - **Threshold chosen on the test**: forbidden; every threshold comes from validation.
 - **Dataset ≠ field**: the cross-dataset evaluation measures the out-of-distribution loss. We do not claim field performance; a still person in earth tones and low light drags recall down (AegisBench).
 - **Unfair CNN vs transformer comparison**: size classes from measured parameters, one-factor pairs declared in advance, one pair inside a single framework (C2), no hyperparameter search for anyone, a convergence rule, per-tile NMS timed as its own stage, latency at each model's operating threshold, repeats in separate randomized blocks (section 5.1).
-- **Backbone pre-training**: not equal across families and not equalizable; declared as factor C4 and listed per model.
+- **Backbone pre-training**: not equal across families and not equalizable; listed per model. The study has no pair that changes only the backbone pre-training (the planned D-FINE-S vs DEIMv2-S pair left with DEIMv2, see the license rule in section 5), so differences between RF-DETR-S and its CNN (C6) are reported for the model as a whole.
+- **DEIMv2 left out**: the strongest recent real-time DETR is not in the study, by the license rule of section 5; it is named as future work.
 - **Export bugs**: ONNX and FP16 parity check (section 5.2).
 - **Laptop ≠ drone**: the laptop reproduces only what matters to the link (bytes and pace). Real camera, radio and mobility are out of scope; the lab Wi-Fi is real but static.
 - **A single board**: unit-to-unit variation is not measured.
@@ -569,10 +572,11 @@ The SBRC 2027 deadline has not been published yet. In 2026, registration was on 
 | Dec 21 | | Datasets downloaded and checked; `prepare` of the 4 datasets done | |
 | Dec 22–23 | Environment; prepare the 4 datasets; tiles; smoke run of each framework (1 epoch + ONNX + parity) | Setup; engines from each family's COCO weights (TensorRT 11.4 risk) | |
 | Dec 23 | **Freeze** the configurations: commit + tag `config-v1` | | |
-| Dec 24–Jan 2 | Tier A (~213 GPU-h); convergence check after each run | E1-J pilot and layer profiles with the COCO engines | Link setup (network, profiles, `campaign --check`) |
-| Jan 2–4 | Tiers X (~34 h) and B (~9 h) | Seed-0 engines (FP16 + INT8); engine accuracy; **final E1-J** (~12 h, one night) | **E2-J** overnight (~13 h) |
-| Jan 4–7 | Tier X2 (~56 h), if A finished by Jan 2; evaluation of all predictions | Repeat invalid runs | Repeat discarded conditions |
-| Jan 7–10 | Analyses, figures, tables | | |
+| Dec 24–26 | Tier A, seed 0 (~53 GPU-h) | E1-J pilot and layer profiles with the COCO engines | |
+| Dec 26–30 | Tier A, seeds 1–2 (~105 h); convergence check after each run | Seed-0 engines (FP16 + INT8, ~5 h); engine accuracy; operating thresholds; **final E1-J** (270 runs, ~9–10 h, one night) | Rerun of the E2-J pilot (gigabit cable, open loop; ~1 h in the lab), then **E2-J** overnight (~13 h) |
+| Dec 30–Jan 1 | Tiers X (~33 h) and B (~6 h) | Repeat invalid runs | Repeat discarded conditions |
+| Jan 1–3 | Tier X2 (~53 h); evaluation of all predictions | | |
+| Jan 4–10 | Analyses, figures, tables | | |
 | Jan 11–18 | Writing, review, submission | | |
 
 Critical dependencies: the training GPU from Dec 22 (without it tier A does not finish before January); the TensorRT path of each family on the Jetson (that is why the COCO engines come first); lab access during the holiday break, for E2-J.
@@ -646,6 +650,8 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-22 | Training server ready (RTX 5070, WSL2 Ubuntu 24.04, torch 2.11.0+cu128); `requirements/train.lock` frozen; data copied from the Jetson and verified by sha256 (13,721 images); tile counts identical to the Jetson's | Preflight OK except the DEIMv2-S COCO weights, which are not downloaded yet |
 | 2026-12-22 | Ultralytics `cache: disk` turned off; after each run only the best checkpoint is kept (logs, curves and ONNX stay); interrupted runs keep no checkpoint | The disk cache (~71 GB of decoded tiles) and the periodic DETR checkpoints (~75 GB) left about 45 GB of margin on the training server; neither changes pixels, recipe or results |
 | 2026-12-23 | D-FINE/DEIM schedules: every epoch milestone of the repository's COCO recipe is scaled by new/COCO epochs (D-FINE-S 72/132: augmentation stops at epoch 65; DEIMv2-S 60/132: policy [2, 29, 55], flat 29, no-aug 5, matcher change 45); `find_unused_parameters: true` for both | The training smoke showed that the epochs override was silently ignored (D-FINE names the key `epochs`, DEIM `epoches`), so D-FINE would have trained 132 epochs with milestones meant for 132; and DDP stopped on batches without people, where the denoising branch gets no gradient (DEIMv2 already sets this flag by default) |
+| 2026-12-23 | Training budget from measured speeds (all frameworks): ~250 GPU-h for tiers A, X, B and X2; seed 0 of tier A runs first | Ultralytics steady-state timing and a Faster R-CNN timing on the RTX 5070; the YOLO models are faster than estimated and RT-DETR-L slower (10.8 h). Running seed 0 first lets the Jetson experiments start after ~53 h |
+| 2026-12-23 | Model rule: only models whose code and COCO weights are under OSI-approved licenses; DEIMv2-S leaves the study (tier A, E1-J engines) and comparison C4 is dropped | The study targets operational deployment on SAR drones; the DEIMv2 License allows research but not commercial use. The rule also saves ~51 GPU-h. The foundation-backbone factor stays represented by RF-DETR-S (DINOv2, Apache-2.0) in C6, without a same-lineage control |
 | 2026-12-23 | Budget recalibrated from the training smoke: D-FINE-S 14.5 h, RF-DETR-S 9 h, DEIMv2-S 17 h per union run; dataset shares from the real tile counts (SARD 0.30, not 0.15); total ~311 GPU-h instead of ~218 | Measured on the RTX 5070: D-FINE-S 0.23 s/iteration at batch 8 (2,922 iterations per epoch), RF-DETR-S ~10.5 min per epoch |
 | 2026-12-23 | Faster R-CNN: after the ONNX export, the two `If` nodes of torchvision's RPN are replaced by the branch they always take for the fixed 1×640×640 input (`export_onnx.inline_static_ifs`, record in `model.inlined_ifs.json`) | ModelOpt AutoCast 0.49 cannot convert graphs with `If` subgraphs (a `KeyError` from protobuf object ids, then a broken topological order). The export stops unless each condition is the same for three different inputs and the outputs stay bit-identical; on the smoke checkpoint both took the `else` branch and FP16 conversion then succeeded |
 | 2026-12-23 | `faster-coco-eval` pinned to >=1.7.2,<1.8 | D-FINE builds its validation set through torchvision, which loads the real pycocotools `COCO` (installed for our evaluator); faster-coco-eval 1.8 calls `getAnns`, which that object lacks, so D-FINE stopped at the first validation. 1.7.2 is the newest release with the old call and the minimum RF-DETR accepts |

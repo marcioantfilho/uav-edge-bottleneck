@@ -22,8 +22,12 @@ convergence:
 jobs:
   - tier: A
     sets: [union]
-    models: [yolo11s, yolo26s, dfine_s, deimv2_s, yolo11l, rtdetr_l, rfdetr_s, frcnn_r50]
-    seeds: [0, 1, 2]
+    models: [yolo11s, yolo26s, dfine_s, yolo11l, rtdetr_l, rfdetr_s, frcnn_r50]
+    seeds: [0]
+  - tier: A
+    sets: [union]
+    models: [yolo11s, yolo26s, dfine_s, yolo11l, rtdetr_l, rfdetr_s, frcnn_r50]
+    seeds: [1, 2]
   - tier: X
     sets: [visdrone, tinyperson, heridal, sard]
     models: [yolo11s, dfine_s, rfdetr_s, frcnn_r50]
@@ -43,6 +47,6 @@ jobs:
 
 estimates_gpu_h:
   reference_gpu: "RTX 5070 12 GB (the server of the RK3588 study)"
-  per_model_union: {yolov8s: 4, yolo11s: 4, yolo26s: 4.5, yolo12s: 5, yolo11l: 8, rtdetr_l: 8, dfine_s: 14.5,
-                    deimv2_s: 17, rfdetr_s: 9, frcnn_r50: 6}
+  per_model_union: {yolov8s: 2.5, yolo11s: 2.6, yolo26s: 3.1, yolo12s: 3.8, yolo11l: 6.1, rtdetr_l: 10.8, dfine_s: 14.5,
+                    rfdetr_s: 9, frcnn_r50: 6.5}
   set_scale: {union: 1.0, visdrone: 0.39, tinyperson: 0.17, heridal: 0.15, sard: 0.30}

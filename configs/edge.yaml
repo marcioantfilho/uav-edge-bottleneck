@@ -25,9 +25,6 @@ engines:
   - {tag: dfine_s_fp16, model: dfine_s, precision: fp16, max_batch: 8, engine: engines/dfine_s_s0_u8_fp16_b8.engine, operating_min_score: null}
   - {tag: dfine_s_fp16_cpu_pre, model: dfine_s, precision: fp16, max_batch: 8, engine: engines/dfine_s_s0_fp16_b8.engine, operating_min_score: null}
   - {tag: dfine_s_int8, model: dfine_s, precision: int8, max_batch: 8, engine: engines/dfine_s_s0_u8_int8_b8.engine, operating_min_score: null}
-  - {tag: deimv2_s_fp16, model: deimv2_s, precision: fp16, max_batch: 8, engine: engines/deimv2_s_s0_u8_fp16_b8.engine, operating_min_score: null}
-  - {tag: deimv2_s_fp16_cpu_pre, model: deimv2_s, precision: fp16, max_batch: 8, engine: engines/deimv2_s_s0_fp16_b8.engine, operating_min_score: null}
-  - {tag: deimv2_s_int8, model: deimv2_s, precision: int8, max_batch: 8, engine: engines/deimv2_s_s0_u8_int8_b8.engine, operating_min_score: null}
   - {tag: yolo11l_fp16, model: yolo11l, precision: fp16, max_batch: 8, engine: engines/yolo11l_s0_u8_fp16_b8.engine, operating_min_score: null}
   - {tag: yolo11l_fp16_cpu_pre, model: yolo11l, precision: fp16, max_batch: 8, engine: engines/yolo11l_s0_fp16_b8.engine, operating_min_score: null}
   - {tag: yolo11l_int8, model: yolo11l, precision: int8, max_batch: 8, engine: engines/yolo11l_s0_u8_int8_b8.engine, operating_min_score: null}
@@ -40,7 +37,7 @@ engines:
 
 campaigns:
   - name: main
-    engines: [yolo11s_fp16, yolo11s_int8, yolo26s_fp16, yolo26s_int8, dfine_s_fp16, dfine_s_int8, deimv2_s_fp16, deimv2_s_int8,
+    engines: [yolo11s_fp16, yolo11s_int8, yolo26s_fp16, yolo26s_int8, dfine_s_fp16, dfine_s_int8,
               yolo11l_fp16, yolo11l_int8, rtdetr_l_fp16, rtdetr_l_int8, rfdetr_s_fp16, rfdetr_s_int8]
     framesets: [heridal4k, visdrone]
     strategies: ["tile:640:128"]
@@ -50,7 +47,7 @@ campaigns:
   - name: batch_scaling
     power_modes: [MAXN_SUPER]
     max_repeats: 1
-    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, deimv2_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
+    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
     framesets: [heridal4k]
     strategies: ["tile:640:128"]
     batches: [1, 2, 4, 8]
@@ -59,7 +56,7 @@ campaigns:
   - name: score_floor
     power_modes: [MAXN_SUPER]
     max_repeats: 1
-    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, deimv2_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
+    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
     framesets: [heridal4k]
     strategies: ["tile:640:128"]
     batches: [8]
@@ -68,7 +65,7 @@ campaigns:
   - name: ablation
     power_modes: [MAXN_SUPER]
     max_repeats: 1
-    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, deimv2_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
+    engines: [yolo11s_fp16, yolo26s_fp16, dfine_s_fp16, yolo11l_fp16, rtdetr_l_fp16, rfdetr_s_fp16]
     framesets: [heridal4k]
     strategies: ["tile:640:128", "tile:640:64", "resize:640"]
     batches: [1, 8]
@@ -77,7 +74,7 @@ campaigns:
   - name: cpu_preprocess
     power_modes: [MAXN_SUPER]
     max_repeats: 1
-    engines: [yolo11s_fp16_cpu_pre, yolo26s_fp16_cpu_pre, dfine_s_fp16_cpu_pre, deimv2_s_fp16_cpu_pre, yolo11l_fp16_cpu_pre, rtdetr_l_fp16_cpu_pre, rfdetr_s_fp16_cpu_pre]
+    engines: [yolo11s_fp16_cpu_pre, yolo26s_fp16_cpu_pre, dfine_s_fp16_cpu_pre, yolo11l_fp16_cpu_pre, rtdetr_l_fp16_cpu_pre, rfdetr_s_fp16_cpu_pre]
     framesets: [heridal4k]
     strategies: ["tile:640:128"]
     batches: [1, 8]
