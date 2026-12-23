@@ -205,7 +205,7 @@ All start from weights pre-trained on COCO only and are fine-tuned for `person` 
 - **Recipes**: each architecture uses its own framework's recipe, because a recipe tuned for one is not fair to another (AegisBench). What is the same for all: data, tiles, input size, seeds and evaluation. Comparison C2 removes the recipe question for one pair (section 5.1).
   - Ultralytics YOLO: 80 epochs, batch 16, mosaic off for the last 10, no early stopping.
   - RT-DETR-L: AdamW, lr 1e-4, batch 8, 72 epochs.
-  - D-FINE-S / DEIMv2-S: 72/60 epochs, batch 8; the generated configuration includes the repository's and only changes data, classes (1, id 0) and epochs; fine-tuning uses `-t`.
+  - D-FINE-S / DEIMv2-S: 72/60 epochs, batch 8; the generated configuration includes the repository's and only changes data, classes (1, id 0) and epochs, with every epoch milestone of the COCO recipe scaled to the new length; fine-tuning uses `-t`.
   - RF-DETR-S: 50 epochs, batch 8 with accumulation 2, lr 1e-4.
   - Faster R-CNN: SGD, lr 0.02 × batch/16, 24 epochs, decay at 2/3 and 8/9, `min_size = max_size = 640` (the torchvision default would upscale the tiles to 800).
 
@@ -258,7 +258,7 @@ Each model goes through 1 epoch → ONNX → FP16 engine on the Jetson → parit
 
 1. **YOLO26s** with `export_nms: false`: is the output (1, K, 6)? The paper must state which head was used.
 2. **Does RF-DETR-S accept `resolution=640`?** The default is 512; if 640 is rejected, 672 is used (640 tiles are padded to 672, not resized). Check the person index in the exported logits.
-3. **D-FINE and DEIMv2**: pin the repository commits; check the DEIMv2 normalization; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs. The repository's `tools/deployment/export_onnx.py` traces with batch 32 and calls `torch.onnx.export` without `dynamo=False`; with recent torch (the default exporter is now dynamo) it needs `dynamo=False`, recorded as a local patch with the pinned commit.
+3. **D-FINE and DEIMv2**: pin the repository commits; check the DEIMv2 normalization; check the `images`/`orig_target_sizes` inputs and the `labels`/`boxes`/`scores` outputs. The repository's `tools/deployment/export_onnx.py` traces with batch 32 and calls `torch.onnx.export` without `dynamo=False`; with recent torch (the default exporter is now dynamo) it needs `dynamo=False`. The local patches are in `patches/` (`dynamo=False`, and a batch-2 trace input to save memory; the batch axis stays dynamic), and the preflight checks that they are applied.
 4. **Parity**: the ONNX AP50 in our pipeline is within 1 point of the framework's validation AP50, and the FP16 engine within 1 point of the ONNX. The RF-DETR paper reports naive FP16 of D-FINE dropping AP to 0.5 until the export was fixed.
 5. **Faster R-CNN**: data-dependent output shapes do not run in our TensorRT runner. On the Jetson it runs with ONNX Runtime CUDA if a wheel exists for this JetPack; otherwise it stays as an accuracy reference only.
 6. **Size classes**: the parameter counts of the smoke exports (`model.size.json`) are checked against the declared pairs of section 5.1. A pair that falls apart is recorded in the decision log before tier A, never after the results.
@@ -307,6 +307,9 @@ pip install -r requirements/train.txt
 export SAR_DATA=/data/sar SAR_RUNS=/data/sar_runs SAR_CODE=/data/sar_code PYTHONPATH=src
 git clone https://github.com/Peterande/D-FINE $SAR_CODE/D-FINE          # pin the commit in the decision log
 git clone https://github.com/Intellindust-AI-Lab/DEIMv2 $SAR_CODE/DEIMv2 # pin the commit in the decision log
+git -C $SAR_CODE/D-FINE apply $PWD/patches/dfine_export_onnx.patch     # ONNX export: dynamo=False, trace with batch 2
+git -C $SAR_CODE/DEIMv2 apply $PWD/patches/deimv2_export_onnx.patch
+pip install -r $SAR_CODE/D-FINE/requirements.txt -c <(pip freeze | grep -E '^torch(vision)?==')   # DEIMv2's own file pins torch 2.5.1 (no sm_120)
 # COCO weights: $SAR_CODE/weights/dfine_s_coco.pth and deimv2_dinov3_s_coco.pth (links in each repository's README)
 rsync -a --info=progress2 pedal@<jetson>:sar_data/raw pedal@<jetson>:sar_data/derived $SAR_DATA/   # ~30 GB, same files and splits
 python -m sarbench.data.verify                    # 9 source files + 13,721 images, by sha256
@@ -642,5 +645,7 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-22 | DEIMv2 license corrected to the non-commercial DEIMv2 License | The repository's LICENSE.md is not Apache-2.0; academic research and benchmarking are allowed, commercial use is not |
 | 2026-12-22 | Training server ready (RTX 5070, WSL2 Ubuntu 24.04, torch 2.11.0+cu128); `requirements/train.lock` frozen; data copied from the Jetson and verified by sha256 (13,721 images); tile counts identical to the Jetson's | Preflight OK except the DEIMv2-S COCO weights, which are not downloaded yet |
 | 2026-12-22 | Ultralytics `cache: disk` turned off; after each run only the best checkpoint is kept (logs, curves and ONNX stay); interrupted runs keep no checkpoint | The disk cache (~71 GB of decoded tiles) and the periodic DETR checkpoints (~75 GB) left about 45 GB of margin on the training server; neither changes pixels, recipe or results |
+| 2026-12-23 | D-FINE/DEIM schedules: every epoch milestone of the repository's COCO recipe is scaled by new/COCO epochs (D-FINE-S 72/132: augmentation stops at epoch 65; DEIMv2-S 60/132: policy [2, 29, 55], flat 29, no-aug 5, matcher change 45); `find_unused_parameters: true` for both | The training smoke showed that the epochs override was silently ignored (D-FINE names the key `epochs`, DEIM `epoches`), so D-FINE would have trained 132 epochs with milestones meant for 132; and DDP stopped on batches without people, where the denoising branch gets no gradient (DEIMv2 already sets this flag by default) |
+| 2026-12-23 | RF-DETR installed with its `train` extra; Faster R-CNN exported with `dynamo=False` | Found by the same smoke: torch 2.11 exports with dynamo by default and fails on the torchvision detector |
 | 2026-12-23 | INT8 engines: the quantization of the input image gets its own layer group (`input_quantize`) | In the D-FINE-S INT8 smoke this single layer took 9.1% of GPU time and was left unassigned (limit 5%); it is neither preprocessing nor backbone, so it is reported on its own |
 | 2026-12-22 | RF-DETR is exported with a dynamic batch axis; the exporter and the engine builder stop when a model configured for batch > 1 has a fixed batch | The COCO smoke found the RF-DETR ONNX fixed at batch 1, and the builder silently made a "b8" engine that only accepted batch 1 |

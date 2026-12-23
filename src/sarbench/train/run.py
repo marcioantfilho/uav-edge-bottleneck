@@ -94,6 +94,57 @@ def train_rfdetr(job, model_config, train_config, set_dir: Path, run_dir: Path, 
     raise RuntimeError(f"no best checkpoint in {run_dir / 'train'}")
 
 
+def merge_nested(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge_nested(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_repo_config(path: Path) -> dict:
+    """A D-FINE/DEIM YAML with its __include__ chain resolved (includes are relative to the including file)."""
+    import yaml
+    config = yaml.safe_load(path.read_text()) or {}
+    merged: dict = {}
+    for include in config.pop("__include__", []):
+        merged = merge_nested(merged, load_repo_config((path.parent / include).resolve()))
+    return merge_nested(merged, config)
+
+
+def scaled_schedule(base: dict, epochs: int) -> dict:
+    """Overrides that move every epoch milestone of the repository's COCO recipe in proportion to the new length."""
+    key = next((name for name in ("epochs", "epoches") if name in base), None)
+    if key is None:
+        raise SystemExit("STOP: the repository configuration has no epochs/epoches key")
+    base_epochs = base[key]
+
+    def scale(value):
+        if isinstance(value, list):
+            return [scale(item) for item in value]
+        return max(0, min(epochs, round(value * epochs / base_epochs)))
+
+    overrides: dict = {key: epochs}
+    loader = base.get("train_dataloader", {})
+    policy_epoch = loader.get("dataset", {}).get("transforms", {}).get("policy", {}).get("epoch")
+    if policy_epoch is not None:
+        overrides["train_dataloader"] = {"dataset": {"transforms": {"policy": {"epoch": scale(policy_epoch)}}}}
+    collate = {name: scale(loader["collate_fn"][name]) for name in ("stop_epoch", "mixup_epochs", "copyblend_epochs")
+               if name in loader.get("collate_fn", {})}
+    if collate:
+        overrides = merge_nested(overrides, {"train_dataloader": {"collate_fn": collate}})
+    if "flat_epoch" in base:
+        overrides["flat_epoch"] = scale(base["flat_epoch"])
+    if "no_aug_epoch" in base:
+        overrides["no_aug_epoch"] = epochs - collate["stop_epoch"] if "stop_epoch" in collate else scale(base["no_aug_epoch"])
+    matcher_epoch = base.get("DEIMCriterion", {}).get("matcher", {}).get("matcher_change_epoch")
+    if matcher_epoch is not None:
+        overrides["DEIMCriterion"] = {"matcher": {"matcher_change_epoch": scale(matcher_epoch)}}
+    return overrides
+
+
 def train_dfine(job, model_config, train_config, set_dir: Path, run_dir: Path, smoke: bool) -> Path:
     import yaml
     repo = expand(model_config["repo_dir"])
@@ -107,9 +158,10 @@ def train_dfine(job, model_config, train_config, set_dir: Path, run_dir: Path, s
            "train_dataloader": {"dataset": {"img_folder": "/", "ann_file": str(set_dir / "dfine" / "train.json")},
                                 "total_batch_size": hyperparams.get("batch", 8)},
            "val_dataloader": {"dataset": {"img_folder": "/", "ann_file": str(set_dir / "dfine" / "val.json")},
-                              "total_batch_size": hyperparams.get("batch", 8)}}
+                              "total_batch_size": hyperparams.get("batch", 8)},
+           "find_unused_parameters": True}
     if epochs:
-        dfine_config["epoches"] = epochs
+        dfine_config = merge_nested(dfine_config, scaled_schedule(load_repo_config(repo / model_config["base_config"]), epochs))
     for key in ("flat_epoch", "no_aug_epoch", "warmup_iter"):
         if key in hyperparams:
             dfine_config[key] = hyperparams[key]

@@ -116,7 +116,7 @@ def _torchvision(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
     input_size = model_config["input_size"]
     torch.onnx.export(BatchOneWrapper(model), torch.rand(1, 3, input_size, input_size), str(out_path), opset_version=OPSET,
                       input_names=["images"], output_names=["boxes", "labels", "scores"],
-                      dynamic_axes={"boxes": {0: "n"}, "labels": {0: "n"}, "scores": {0: "n"}})
+                      dynamic_axes={"boxes": {0: "n"}, "labels": {0: "n"}, "scores": {0: "n"}}, dynamo=False)
     return out_path
 
 

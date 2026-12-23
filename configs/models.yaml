@@ -57,6 +57,7 @@ models:
     framework: dfine
     repo_dir: $SAR_CODE/D-FINE
     base_config: configs/dfine/dfine_hgnetv2_s_coco.yml
+    repo_patch: patches/dfine_export_onnx.patch
     weights: $SAR_CODE/weights/dfine_s_coco.pth
     input_size: 640
     layout: detr_post
@@ -87,6 +88,7 @@ models:
     framework: dfine
     repo_dir: $SAR_CODE/DEIMv2
     base_config: configs/deimv2/deimv2_dinov3_s_coco.yml
+    repo_patch: patches/deimv2_export_onnx.patch
     weights: $SAR_CODE/weights/deimv2_dinov3_s_coco.pth
     input_size: 640
     layout: detr_post

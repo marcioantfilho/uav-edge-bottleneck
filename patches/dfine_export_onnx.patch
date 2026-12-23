@@ -1,0 +1,21 @@
+diff --git a/tools/deployment/export_onnx.py b/tools/deployment/export_onnx.py
+index 58a12cd..c0f9596 100644
+--- a/tools/deployment/export_onnx.py
++++ b/tools/deployment/export_onnx.py
+@@ -55,7 +55,7 @@ def main(
+ 
+     model = Model()
+ 
+-    data = torch.rand(32, 3, 640, 640)
++    data = torch.rand(2, 3, 640, 640)
+     size = torch.tensor([[640, 640]])
+     _ = model(data, size)
+ 
+@@ -76,6 +76,7 @@ def main(
+         output_names=["labels", "boxes", "scores"],
+         dynamic_axes=dynamic_axes,
+         opset_version=16,
++        dynamo=False,
+         verbose=False,
+         do_constant_folding=True,
+     )

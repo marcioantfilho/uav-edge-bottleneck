@@ -140,6 +140,10 @@ def check_models(report: Report, models_config: dict, train_config: dict, tiers:
             else:
                 commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
                 report.fact(f"{name}_repo_commit", commit)
+                patch = spec.get("repo_patch")
+                if patch and subprocess.run(["git", "-C", str(repo), "apply", "--reverse", "--check", str(Path(patch).resolve())],
+                                            capture_output=True).returncode:
+                    report.problem(f"{name}: {patch} is not applied in {repo} (git -C {repo} apply {Path(patch).resolve()})")
         weights = spec.get("weights")
         if weights and ("/" in weights or "$" in weights) and not expand(weights).exists():
             report.problem(f"{name}: weights {expand(weights)} not found")
