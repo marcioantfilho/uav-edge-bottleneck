@@ -10,7 +10,7 @@ from .trt_build import shapes_spec, trtexec
 
 REFORMAT_RULE = ("reformat", r"[Rr]eformat|CopyNode|Reformatter")
 PREPROCESS_RULE = ("preprocess", r"/sar_preprocess/")
-INPUT_QUANTIZE_RULE = ("input_quantize", r"(?:^|\s)[^/\s\]]+_QuantizeLinear(?=$|[\s\]])")
+INPUT_QUANTIZE_RULE = ("input_quantize", r"(?:^|\s)[^/\s\]:]+_QuantizeLinear(?=$|[\s\]])")
 FP32_TYPES = {"Float", "FP32", "kFLOAT", "float32"}
 
 
@@ -52,7 +52,7 @@ def is_fp32(datatypes: set[str]) -> bool:
 
 
 def group_profile(entries: list[dict], rules: list[tuple[str, str]], layer_info: dict | None = None) -> dict:
-    rules = [REFORMAT_RULE, PREPROCESS_RULE, INPUT_QUANTIZE_RULE] + list(rules)
+    rules = [REFORMAT_RULE, PREPROCESS_RULE] + list(rules) + [INPUT_QUANTIZE_RULE]
     details = layer_details(layer_info)
     groups: dict[str, dict] = {}
     total_ms = mixed_ms = fp32_ms = 0.0

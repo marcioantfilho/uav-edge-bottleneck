@@ -53,13 +53,18 @@ class TestLayerProfile(unittest.TestCase):
 
     def test_input_quantize_has_its_own_group(self):
         entries = [{"name": "images_QuantizeLinear", "averageMs": 1.0},
-                   {"name": "/backbone/stem/input_quantizer/QuantizeLinear", "averageMs": 2.0}]
+                   {"name": "/backbone/stem/input_quantizer/QuantizeLinear", "averageMs": 2.0},
+                   {"name": "onnx::Conv_7 + onnx::Conv_7_QuantizeLinear + /backbone/stem/conv", "averageMs": 4.0},
+                   {"name": "onnx::Conv_9_QuantizeLinear", "averageMs": 0.5}]
         info = {"Layers": [{"Name": "images_QuantizeLinear", "Outputs": [{"Datatype": "Int8"}],
-                            "Metadata": "[ONNX Layer: images_QuantizeLinear]"}]}
+                            "Metadata": "[ONNX Layer: images_QuantizeLinear]"},
+                           {"Name": "onnx::Conv_7 + onnx::Conv_7_QuantizeLinear + /backbone/stem/conv",
+                            "Metadata": "[ONNX Layer: onnx::Conv_7_QuantizeLinear][ONNX Layer: /backbone/stem/conv/Conv]"
+                                        "[ONNX Layer: images_DequantizeLinear]"}]}
         result = group_profile(entries, [("backbone", "/backbone/")], info)
         self.assertAlmostEqual(result["groups"]["input_quantize"]["ms"], 1.0)
-        self.assertAlmostEqual(result["groups"]["backbone"]["ms"], 2.0)
-        self.assertEqual(result["unassigned_share"], 0.0)
+        self.assertAlmostEqual(result["groups"]["backbone"]["ms"], 6.0)
+        self.assertAlmostEqual(result["groups"]["unassigned"]["ms"], 0.5)
 
     def test_unassigned(self):
         result = group_profile([{"name": "mystery", "timeMs": 4.0, "count": 2}], [("backbone", "/backbone/")])
