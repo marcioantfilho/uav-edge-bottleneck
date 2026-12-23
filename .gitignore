@@ -12,3 +12,7 @@ payloads/
 *.pt
 *.pth
 *.cache
+mlflow.db
+mlruns/
+lightning_logs/
+wandb/
