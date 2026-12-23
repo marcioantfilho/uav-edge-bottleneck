@@ -293,7 +293,7 @@ The Jetson is not suited to training (tens of times slower than a desktop GPU, 8
 | Item | Required |
 |---|---|
 | GPU | 12 GB (RTX 5070; smaller batches for the DETRs) |
-| Time | ~218 GPU-h (tiers A, X, B and X2) |
+| Time | ~311 GPU-h (tiers A, X, B and X2) |
 | Disk | ~80 GB: raw datasets 30 GB, tiles and views 6 GB, environment 10 GB, runs ~25 GB (only the best checkpoint of each run is kept); the preflight asks for 120 GB free, and under WSL it also checks the Windows drive that holds the WSL disk |
 | Software | NVIDIA driver for Blackwell; PyTorch ≥ 2.7 built for CUDA ≥ 12.8 (the RTX 5070 is `sm_120`, which older builds do not include); venv with `requirements/train.txt`; versions frozen in `requirements/train.lock` before tier A |
 
@@ -328,26 +328,26 @@ tmux attach -t sar     # watch; detach with Ctrl-b d
 
 ### 6.2 Budget (estimates, recalibrated during the smoke phase)
 
-Hours per run on the union set (~22 thousand 640 px tiles), on the RTX 5070:
+Hours per run on the union set (23,379 training tiles of 640 px), on the RTX 5070. D-FINE-S and RF-DETR-S are measured (one-epoch smoke: 12 and 10.5 min per epoch with validation); DEIMv2-S is D-FINE-S's measurement scaled by the old ratio; the CNN and RT-DETR figures are still the earlier estimates (their smoke trains on 2% of the tiles):
 
 | Model | h | Model | h |
 |---|---|---|---|
-| YOLO11s | 4 | D-FINE-S | 6 |
-| YOLO26s | 4.5 | DEIMv2-S | 7 |
+| YOLO11s | 4 | D-FINE-S | 14.5 |
+| YOLO26s | 4.5 | DEIMv2-S | 17 |
 | YOLO11l | 8 | RT-DETR-L | 8 |
-| YOLOv8s | 4 | RF-DETR-S | 7 |
+| YOLOv8s | 4 | RF-DETR-S | 9 |
 | YOLO12s | 5 | Faster R-CNN | 6 |
 
-Single datasets cost a fraction of a union run (VisDrone 0.4; TinyPerson 0.25; HERIDAL 0.2; SARD 0.15), so one "cross-dataset row" costs ≈ 1 union run.
+Single datasets cost their share of the union's training tiles (VisDrone 0.39; TinyPerson 0.17; HERIDAL 0.15; SARD 0.30), so one "cross-dataset row" costs ≈ 1 union run.
 
 | Tier | Content | Runs | GPU-h |
 |---|---|---|---|
-| A | 8 models (all of section 5.1's pairs) × union × seeds 0, 1, 2 | 24 | ~152 |
-| X | YOLO11s, D-FINE-S, RF-DETR-S, Faster R-CNN × each dataset alone × seed 0 | 16 | ~23 |
+| A | 8 models (all of section 5.1's pairs) × union × seeds 0, 1, 2 | 24 | ~213 |
+| X | YOLO11s, D-FINE-S, RF-DETR-S, Faster R-CNN × each dataset alone × seed 0 | 16 | ~34 |
 | B | YOLOv8s, YOLO12s × union × seed 0 (legacy and attention-CNN references) | 2 | ~9 |
-| X2 | YOLO11s, D-FINE-S, RF-DETR-S × each dataset × seeds 1, 2 | 24 | ~34 |
-| S | YOLO11s, D-FINE-S, RF-DETR-S × union × seeds 3, 4 (only under the seed rule) | 6 | ~34 |
-| **Total without S** | | **66** | **~218** |
+| X2 | YOLO11s, D-FINE-S, RF-DETR-S × each dataset × seeds 1, 2 | 24 | ~56 |
+| S | YOLO11s, D-FINE-S, RF-DETR-S × union × seeds 3, 4 (only under the seed rule) | 6 | ~55 |
+| **Total without S** | | **66** | **~311** |
 
 Convergence extensions (section 5.1) are not in this budget; each one costs 25% of the model's tier-A time.
 
@@ -569,9 +569,9 @@ The SBRC 2027 deadline has not been published yet. In 2026, registration was on 
 | Dec 21 | | Datasets downloaded and checked; `prepare` of the 4 datasets done | |
 | Dec 22–23 | Environment; prepare the 4 datasets; tiles; smoke run of each framework (1 epoch + ONNX + parity) | Setup; engines from each family's COCO weights (TensorRT 11.4 risk) | |
 | Dec 23 | **Freeze** the configurations: commit + tag `config-v1` | | |
-| Dec 24–30 | Tier A (~152 GPU-h); convergence check after each run | E1-J pilot and layer profiles with the COCO engines | Link setup (network, profiles, `campaign --check`) |
-| Dec 31–Jan 2 | Tiers X (~23 h) and B (~9 h) | Seed-0 engines (FP16 + INT8); engine accuracy; **final E1-J** (~12 h, one night) | **E2-J** overnight (~13 h) |
-| Jan 3–6 | Tier X2 (~34 h), if A finished by Dec 30; evaluation of all predictions | Repeat invalid runs | Repeat discarded conditions |
+| Dec 24–Jan 2 | Tier A (~213 GPU-h); convergence check after each run | E1-J pilot and layer profiles with the COCO engines | Link setup (network, profiles, `campaign --check`) |
+| Jan 2–4 | Tiers X (~34 h) and B (~9 h) | Seed-0 engines (FP16 + INT8); engine accuracy; **final E1-J** (~12 h, one night) | **E2-J** overnight (~13 h) |
+| Jan 4–7 | Tier X2 (~56 h), if A finished by Jan 2; evaluation of all predictions | Repeat invalid runs | Repeat discarded conditions |
 | Jan 7–10 | Analyses, figures, tables | | |
 | Jan 11–18 | Writing, review, submission | | |
 
@@ -646,6 +646,7 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-22 | Training server ready (RTX 5070, WSL2 Ubuntu 24.04, torch 2.11.0+cu128); `requirements/train.lock` frozen; data copied from the Jetson and verified by sha256 (13,721 images); tile counts identical to the Jetson's | Preflight OK except the DEIMv2-S COCO weights, which are not downloaded yet |
 | 2026-12-22 | Ultralytics `cache: disk` turned off; after each run only the best checkpoint is kept (logs, curves and ONNX stay); interrupted runs keep no checkpoint | The disk cache (~71 GB of decoded tiles) and the periodic DETR checkpoints (~75 GB) left about 45 GB of margin on the training server; neither changes pixels, recipe or results |
 | 2026-12-23 | D-FINE/DEIM schedules: every epoch milestone of the repository's COCO recipe is scaled by new/COCO epochs (D-FINE-S 72/132: augmentation stops at epoch 65; DEIMv2-S 60/132: policy [2, 29, 55], flat 29, no-aug 5, matcher change 45); `find_unused_parameters: true` for both | The training smoke showed that the epochs override was silently ignored (D-FINE names the key `epochs`, DEIM `epoches`), so D-FINE would have trained 132 epochs with milestones meant for 132; and DDP stopped on batches without people, where the denoising branch gets no gradient (DEIMv2 already sets this flag by default) |
+| 2026-12-23 | Budget recalibrated from the training smoke: D-FINE-S 14.5 h, RF-DETR-S 9 h, DEIMv2-S 17 h per union run; dataset shares from the real tile counts (SARD 0.30, not 0.15); total ~311 GPU-h instead of ~218 | Measured on the RTX 5070: D-FINE-S 0.23 s/iteration at batch 8 (2,922 iterations per epoch), RF-DETR-S ~10.5 min per epoch |
 | 2026-12-23 | Faster R-CNN: after the ONNX export, the two `If` nodes of torchvision's RPN are replaced by the branch they always take for the fixed 1×640×640 input (`export_onnx.inline_static_ifs`, record in `model.inlined_ifs.json`) | ModelOpt AutoCast 0.49 cannot convert graphs with `If` subgraphs (a `KeyError` from protobuf object ids, then a broken topological order). The export stops unless each condition is the same for three different inputs and the outputs stay bit-identical; on the smoke checkpoint both took the `else` branch and FP16 conversion then succeeded |
 | 2026-12-23 | `faster-coco-eval` pinned to >=1.7.2,<1.8 | D-FINE builds its validation set through torchvision, which loads the real pycocotools `COCO` (installed for our evaluator); faster-coco-eval 1.8 calls `getAnns`, which that object lacks, so D-FINE stopped at the first validation. 1.7.2 is the newest release with the old call and the minimum RF-DETR accepts |
 | 2026-12-23 | RF-DETR installed with its `train` extra; Faster R-CNN exported with `dynamo=False` | Found by the same smoke: torch 2.11 exports with dynamo by default and fails on the torchvision detector |
