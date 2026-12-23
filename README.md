@@ -147,7 +147,7 @@ visdrone/VisDrone2019-DET-{train,val,test-dev}/{images,annotations}
 `python -m sarbench.data.prepare --dataset <dataset>` produces, for each dataset, `$SAR_DATA/derived/<dataset>/{train,val,test}.json` (COCO), `manifest.csv` (sha256 of each image, split, group) and `report.json` (counts, duplicates, near-identical pairs, merged groups, leakage).
 
 - One class: `person` (id 1). Ignore regions and uncertain boxes get `iscrowd 1` and are never scored: neither a hit nor a false alarm.
-- **VisDrone**: pedestrian (1) and people (2) with score 1 become `person`; people with score 0 and the ignored regions (0) become ignore regions; the other classes are dropped.
+- **VisDrone**: it has no `person` class; its two human classes, pedestrian (1, standing or walking) and people (2, other poses), both become `person` (109,187 + 38,560 = 147,747 boxes). A pedestrian or people box with score 0 would become an ignore region, but the data has none. The ignored regions (0) become ignore regions; the other classes (3–11) are dropped. The official VisDrone benchmark scores pedestrian and people as separate classes, so our VisDrone numbers are not directly comparable with its tables.
 - **TinyPerson**: `sea_person` and `earth_person` become `person`; `ignore`, `uncertain`, `logo` and `iscrowd` become ignore regions.
 - **HERIDAL / SARD**: every class listed in `person_names` becomes `person`. Unknown names are counted in the report, never silently dropped.
 - Images with a rotated EXIF orientation stop the script: the boxes refer to the stored pixel grid.
