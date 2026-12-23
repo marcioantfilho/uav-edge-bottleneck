@@ -31,6 +31,7 @@ conditions:
   - {name: N10, kind: emulated, rate_mbit: 10}
   - {name: N20, kind: emulated, rate_mbit: 20}
   - {name: N50, kind: emulated, rate_mbit: 50}
+  - {name: N100, kind: emulated, rate_mbit: 100}
 
 payloads: [heridal_native_orig, heridal_s50_q85]
 
