@@ -570,16 +570,18 @@ The SBRC 2027 deadline has not been published yet. In 2026, registration was on 
 | Dates | Training server (RTX 5070) | Jetson | Laptop / lab |
 |---|---|---|---|
 | Dec 21 | | Datasets downloaded and checked; `prepare` of the 4 datasets done | |
-| Dec 22–23 | Environment; prepare the 4 datasets; tiles; smoke run of each framework (1 epoch + ONNX + parity) | Setup; engines from each family's COCO weights (TensorRT 11.4 risk) | |
-| Dec 23 | **Freeze** the configurations: commit + tag `config-v1` | | |
-| Dec 24–26 | Tier A, seed 0 (~53 GPU-h) | E1-J pilot and layer profiles with the COCO engines | |
-| Dec 26–30 | Tier A, seeds 1–2 (~105 h); convergence check after each run | Seed-0 engines (FP16 + INT8, ~5 h); engine accuracy; operating thresholds; **final E1-J** (270 runs, ~9–10 h, one night) | Rerun of the E2-J pilot (gigabit cable, open loop; ~1 h in the lab), then **E2-J** overnight (~13 h) |
-| Dec 30–Jan 1 | Tiers X (~33 h) and B (~6 h) | Repeat invalid runs | Repeat discarded conditions |
+| Dec 22–23 | Environment; prepare the 4 datasets; tiles; smoke run of each framework (1 epoch + ONNX + parity) | Setup; engines from each family's COCO weights (TensorRT 11.4 risk); E1-J pilot and layer profiles with the COCO engines | |
+| Dec 23 | **Freeze**: the configurations are those of commit `ca3a0e5`; the training queue started at 14:24, one day early | Idle; fan back to the default quiet profile (the bench sets full speed before every run) | |
+| Dec 23–26 | Tier A, seed 0 (~53 GPU-h, ~10% more expected: see the decision log) | Idle | |
+| Dec 26–30 | Tier A, seeds 1–2 (~105 h); convergence check after each run | Seed-0 engines (FP16 + INT8, ~5 h); engine accuracy; operating thresholds; **final E1-J** (270 runs, ~9–10 h, one night) | ~Dec 27: **remote rehearsal** of E2-J over Tailscale, to check software, configuration and logs; its data are not used |
+| Dec 30–Jan 1 | Tiers X (~33 h) and B (~6 h) | Repeat invalid E1-J runs | |
 | Jan 1–3 | Tier X2 (~53 h); evaluation of all predictions | | |
+| Jan 3 | | E2-J receiver | In the lab: rerun of the E2-J pilot (gigabit cable, open loop; ~1 h), then **E2-J** overnight (~13 h) |
+| Jan 4–5 | | E2-J receiver | Short lab visits to repeat discarded conditions |
 | Jan 4–10 | Analyses, figures, tables | | |
 | Jan 11–18 | Writing, review, submission | | |
 
-Critical dependencies: the training GPU from Dec 22 (without it tier A does not finish before January); the TensorRT path of each family on the Jetson (that is why the COCO engines come first); lab access during the holiday break, for E2-J.
+Critical dependencies: the training GPU from Dec 22 (without it tier A does not finish before January); the TensorRT path of each family on the Jetson (that is why the COCO engines come first); lab access on Jan 3 (E2-J) and Jan 4–5 (repeats).
 
 ## 12. Repository layout and tests
 
@@ -658,3 +660,6 @@ Each entry has a date, a decision and a reason. Changes after the freeze (2026-1
 | 2026-12-23 | RF-DETR installed with its `train` extra; Faster R-CNN exported with `dynamo=False` | Found by the same smoke: torch 2.11 exports with dynamo by default and fails on the torchvision detector |
 | 2026-12-23 | INT8 engines: the quantization of the input image gets its own layer group (`input_quantize`) | In the D-FINE-S INT8 smoke this single layer took 9.1% of GPU time and was left unassigned (limit 5%); it is neither preprocessing nor backbone, so it is reported on its own |
 | 2026-12-22 | RF-DETR is exported with a dynamic batch axis; the exporter and the engine builder stop when a model configured for batch > 1 has a fixed batch | The COCO smoke found the RF-DETR ONNX fixed at batch 1, and the builder silently made a "b8" engine that only accepted batch 1 |
+| 2026-12-23 | Configurations frozen at commit `ca3a0e5`, the commit the training queue runs (started 2026-12-23 14:24, one day early); the idle Jetson goes back to the default quiet fan profile between campaigns | Freeze point. The fan change does not affect results: `bench` sets the fan to full speed before every campaign and the cool-down sets it again if it finds it lower |
+| 2026-12-23 | Training time: the first yolo11s epochs take ~137 s (train + validation) instead of the ~117 s implied by the budget; the total is expected around 265–275 GPU-h instead of ~250. Nothing in training is changed | The timing script used the median time per batch on 10% of the data, which leaves out the slow batches. Small models are bound by the single Python main thread (GPU at 50–80%, data workers at 15–25%, no disk wait); larger models should stay closer to the estimate. Raising the batch, the workers or turning off determinism would change the results or the comparability between runs |
+| 2026-12-23 | E2-J moves to 2027-01-03 in the lab (pilot rerun, then the full campaign overnight), with 2027-01-04/05 for repeats; a remote rehearsal over Tailscale (~Dec 27) comes first, and its data are not used | Lab access over the holiday break. The rehearsal catches software, configuration and logging problems before the single lab night; the Tailscale path is not the study network, so its numbers are not results. No effect on results: same board, commit, temperature rule and fan setting |
