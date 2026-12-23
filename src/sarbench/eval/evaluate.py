@@ -11,7 +11,7 @@ from pathlib import Path
 from ..boxes import xywh_to_xyxy
 from .bootstrap import bootstrap_ci
 from .matching import Rule, match_image
-from .metrics import at_threshold, average_precision, threshold_for_fa, threshold_max_f1
+from .metrics import at_threshold, average_precision, threshold_for_fa_macro, threshold_max_f1_macro
 
 
 def parse_rule(text: str) -> Rule:
@@ -58,6 +58,28 @@ def records(images, ground_truths, ignores, preds, rule: Rule):
     return result
 
 
+def validation_sets(val_gts: list[Path], val_preds: list[Path], rule: Rule) -> list[list]:
+    """Records of each validation set (one per dataset of the training set), matched with the same rule."""
+    if len(val_gts) != len(val_preds):
+        raise SystemExit("STOP: give one --val-pred per --val-gt, in the same order")
+    sets = []
+    for gt_path, pred_path in zip(val_gts, val_preds):
+        val_images, val_ground_truths, val_ignores = load_gt(gt_path)
+        sets.append(records(val_images, val_ground_truths, val_ignores, load_pred(pred_path, val_images), rule))
+    return sets
+
+
+def validation_summary(val_sets: list[list], val_gts: list[Path], threshold: float) -> dict:
+    """Each validation set at the threshold, and the mean over the sets (each set weighs the same)."""
+    per_set = [{"gt": str(gt_path), **{key: value for key, value in at_threshold(val_records, threshold).items() if key != "recall_by_size"}}
+               for gt_path, val_records in zip(val_gts, val_sets)]
+    macro = {}
+    for key in ("recall", "precision", "f1", "fa_per_frame"):
+        values = [entry[key] for entry in per_set if entry[key] is not None]
+        macro[key] = sum(values) / len(values) if values else None
+    return {"per_set": per_set, "macro": macro}
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -65,22 +87,23 @@ def sha256(path: Path) -> str:
 def evaluate(args) -> dict:
     images, ground_truths, ignores = load_gt(args.gt)
     preds = load_pred(args.pred, images)
-    val_images, val_ground_truths, val_ignores = load_gt(args.val_gt)
-    val_preds = load_pred(args.val_pred, val_images)
     result = {"gt": str(args.gt), "gt_sha256": sha256(args.gt), "pred": str(args.pred),
-           "pred_sha256": sha256(args.pred), "val_gt": str(args.val_gt), "val_pred": str(args.val_pred),
+           "pred_sha256": sha256(args.pred), "val_gt": [str(path) for path in args.val_gt],
+           "val_gt_sha256": [sha256(path) for path in args.val_gt], "val_pred": [str(path) for path in args.val_pred],
+           "val_pred_sha256": [sha256(path) for path in args.val_pred],
+           "threshold_selection": "macro: each validation set weighs the same (one set: the plain rule)",
            "n_boot": args.boot, "seed": args.seed, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "rules": {}}
     for rule_text in args.rules:
         rule = parse_rule(rule_text)
         test_records = records(images, ground_truths, ignores, preds, rule)
-        val_records = records(val_images, val_ground_truths, val_ignores, val_preds, rule)
+        val_sets = validation_sets(args.val_gt, args.val_pred, rule)
         rule_result = {"ap": bootstrap_ci(test_records, average_precision, args.boot, args.seed) if args.boot
                else {"point": average_precision(test_records)}, "operating_points": {}}
-        operating_points = {"max_f1": threshold_max_f1(val_records)}
-        operating_points.update({f"fa{threshold:g}": threshold_for_fa(val_records, threshold) for threshold in args.fa_targets})
+        operating_points = {"max_f1": threshold_max_f1_macro(val_sets)}
+        operating_points.update({f"fa{threshold:g}": threshold_for_fa_macro(val_sets, threshold) for threshold in args.fa_targets})
         for name, threshold in operating_points.items():
             point_result = at_threshold(test_records, threshold)
-            point_result["val"] = {key: value for key, value in at_threshold(val_records, threshold).items() if key != "recall_by_size"}
+            point_result["val"] = validation_summary(val_sets, args.val_gt, threshold)
             if args.boot:
                 point_result["recall_ci"] = bootstrap_ci(test_records, lambda sample, threshold=threshold: at_threshold(sample, threshold)["recall"], args.boot, args.seed)
                 point_result["fa_per_frame_ci"] = bootstrap_ci(test_records, lambda sample, threshold=threshold: at_threshold(sample, threshold)["fa_per_frame"],
@@ -94,8 +117,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gt", type=Path, required=True)
     parser.add_argument("--pred", type=Path, required=True)
-    parser.add_argument("--val-gt", type=Path, required=True)
-    parser.add_argument("--val-pred", type=Path, required=True)
+    parser.add_argument("--val-gt", type=Path, nargs="+", required=True,
+                        help="validation ground truth of every dataset in the training set (4 for the union); thresholds weigh each set the same")
+    parser.add_argument("--val-pred", type=Path, nargs="+", required=True, help="predictions on each --val-gt, in the same order")
     parser.add_argument("--rules", nargs="+", default=["iou0.5", "iou0.25", "point1.5"])
     parser.add_argument("--fa-targets", nargs="*", type=float, default=[0.5, 1.0])
     parser.add_argument("--boot", type=int, default=2000, help="bootstrap resamples (0 = no intervals)")

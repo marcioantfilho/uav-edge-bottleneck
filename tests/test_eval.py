@@ -122,5 +122,117 @@ class TestEvaluateCli(unittest.TestCase):
                                str(tmp_dir / "gt.json"), "--val-pred", str(tmp_dir / "pred.json"), "--out", str(tmp_dir / "m.json")])
 
 
+
+def _one_person_frames(first_id: int, n_frames: int, detections_per_frame: list[tuple[str, float]], group: str):
+    """Frames with one person at (0, 0, 10, 10); each detection is ("hit", score) on the person or ("miss", score) elsewhere."""
+    images, annotations, predictions = [], [], []
+    for image_id in range(first_id, first_id + n_frames):
+        images.append({"id": image_id, "file_name": f"{image_id}.jpg", "width": 100, "height": 100, "group": f"{group}{image_id}"})
+        annotations.append({"id": image_id, "image_id": image_id, "bbox": [0, 0, 10, 10], "iscrowd": 0, "category_id": 1})
+        for kind, score in detections_per_frame:
+            predictions.append({"image_id": image_id, "bbox": [0, 0, 10, 10] if kind == "hit" else [60, 60, 10, 10], "score": score})
+    return {"images": images, "annotations": annotations, "categories": [{"id": 1, "name": "person"}]}, {"predictions": predictions}
+
+
+def _records(ground_truth: dict, predictions: dict) -> list:
+    by_image = {}
+    for prediction in predictions["predictions"]:
+        by_image.setdefault(prediction["image_id"], []).append(prediction)
+    result = []
+    for image in ground_truth["images"]:
+        boxes = [(0, 0, 10, 10)]
+        found = by_image.get(image["id"], [])
+        detections = [(p["bbox"][0], p["bbox"][1], p["bbox"][0] + p["bbox"][2], p["bbox"][1] + p["bbox"][3]) for p in found]
+        result.append(match_image(image["id"], image["group"], boxes, [], detections, [p["score"] for p in found], Rule()))
+    return result
+
+
+class TestMacroThresholds(unittest.TestCase):
+    """A model trained on several datasets gets one threshold from all their validation sets, each set weighing the same."""
+
+    def big_and_small(self):
+        # big set: 20 frames, the person found at 0.9 and a false alarm at 0.5 -> best alone at 0.9
+        # small set: 2 frames, the person found only at 0.4 -> best alone at 0.4
+        big = _records(*_one_person_frames(1, 20, [("hit", 0.9), ("miss", 0.5)], "b"))
+        small = _records(*_one_person_frames(100, 2, [("hit", 0.4)], "s"))
+        return big, small
+
+    def test_one_set_is_the_plain_rule(self):
+        records = TestMetrics().sample_records()
+        self.assertEqual(metrics.threshold_max_f1_macro([records]), metrics.threshold_max_f1(records))
+        for target in (0.0, 0.5, 2.0):
+            self.assertEqual(metrics.threshold_for_fa_macro([records], target), metrics.threshold_for_fa(records, target))
+
+    def test_identical_sets_give_the_plain_rule(self):
+        records = TestMetrics().sample_records()
+        self.assertEqual(metrics.threshold_max_f1_macro([records, records]), metrics.threshold_max_f1(records))
+        for target in (0.0, 0.5, 2.0):
+            self.assertEqual(metrics.threshold_for_fa_macro([records, records], target), metrics.threshold_for_fa(records, target))
+
+    def test_each_set_weighs_the_same(self):
+        big, small = self.big_and_small()
+        self.assertEqual(metrics.threshold_max_f1(big + small), 0.9)   # pooled: the big set decides
+        self.assertEqual(metrics.threshold_max_f1_macro([big, small]), 0.4)
+        self.assertAlmostEqual(metrics.macro_f1_at([big, small], 0.4), (2 / 3 + 1.0) / 2)
+
+    def test_matches_brute_force(self):
+        import random
+        generator = random.Random(3)
+        sets = []
+        for set_index, n_frames in enumerate((15, 4, 9)):
+            frames = []
+            for frame in range(n_frames):
+                detections = [("hit" if generator.random() < 0.6 else "miss", round(generator.random(), 2)) for _ in range(3)]
+                frames.append(_records(*_one_person_frames(1000 * set_index + frame, 1, detections, f"s{set_index}"))[0])
+            sets.append(frames)
+        candidates = sorted({score for records in sets for record in records for score, kind in record.detections if kind != IGNORED},
+                            reverse=True)
+        best_threshold, best_f1 = 1.0, -1.0
+        for threshold in candidates:
+            if metrics.macro_f1_at(sets, threshold) > best_f1 + 1e-12:
+                best_threshold, best_f1 = threshold, metrics.macro_f1_at(sets, threshold)
+        self.assertEqual(metrics.threshold_max_f1_macro(sets), best_threshold)
+        for target in (0.0, 0.3, 0.8, 5.0):
+            within = [threshold for threshold in candidates
+                      if sum(metrics.at_threshold(records, threshold)["fa_per_frame"] for records in sets) / len(sets) <= target]
+            self.assertEqual(metrics.threshold_for_fa_macro(sets, target), min(within) if within else float("inf"))
+
+    def test_evaluate_and_compare_with_two_validation_sets(self):
+        from sarbench.eval import compare
+        big_truth, big_pred = _one_person_frames(1, 20, [("hit", 0.9), ("miss", 0.5)], "b")
+        small_truth, small_pred = _one_person_frames(100, 2, [("hit", 0.4)], "s")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_dir = Path(tmp_dir)
+            paths = {}
+            for name, payload in {"big_gt": big_truth, "big_pred": big_pred, "small_gt": small_truth, "small_pred": small_pred}.items():
+                paths[name] = tmp_dir / f"{name}.json"
+                paths[name].write_text(json.dumps(payload))
+            exit_code = evaluate.main(["--gt", str(paths["big_gt"]), "--pred", str(paths["big_pred"]),
+                                       "--val-gt", str(paths["big_gt"]), str(paths["small_gt"]),
+                                       "--val-pred", str(paths["big_pred"]), str(paths["small_pred"]),
+                                       "--rules", "iou0.5", "--fa-targets", "--boot", "0", "--out", str(tmp_dir / "m.json")])
+            self.assertEqual(exit_code, 0)
+            point = json.loads((tmp_dir / "m.json").read_text())["rules"]["iou0.5"]["operating_points"]["max_f1"]
+            self.assertEqual(point["threshold"], 0.4)
+            self.assertEqual(len(point["val"]["per_set"]), 2)
+            self.assertAlmostEqual(point["val"]["macro"]["f1"], (2 / 3 + 1.0) / 2)
+            with self.assertRaises(SystemExit):
+                evaluate.main(["--gt", str(paths["big_gt"]), "--pred", str(paths["big_pred"]),
+                               "--val-gt", str(paths["big_gt"]), str(paths["small_gt"]), "--val-pred", str(paths["big_pred"]),
+                               "--boot", "0", "--out", str(tmp_dir / "m2.json")])
+            seed_files = [str(paths["big_pred"]), str(paths["small_pred"])] * 2   # 2 seeds x 2 validation sets
+            exit_code = compare.main(["--gt", str(paths["big_gt"]), "--val-gt", str(paths["big_gt"]), str(paths["small_gt"]),
+                                      "--name-a", "a", "--name-b", "b",
+                                      "--pred-a", str(paths["big_pred"]), str(paths["big_pred"]), "--val-pred-a", *seed_files,
+                                      "--pred-b", str(paths["big_pred"]), str(paths["big_pred"]), "--val-pred-b", *seed_files,
+                                      "--rules", "iou0.5", "--fa-targets", "--boot", "50", "--out", str(tmp_dir / "c.json")])
+            self.assertEqual(exit_code, 0)
+            seed0 = json.loads((tmp_dir / "c.json").read_text())["rules"]["iou0.5"]["per_seed"][0]["operating_points"]["max_f1"]
+            self.assertEqual((seed0["threshold_a"], seed0["threshold_b"]), (0.4, 0.4))
+            with self.assertRaises(SystemExit):
+                compare.main(["--gt", str(paths["big_gt"]), "--val-gt", str(paths["big_gt"]), str(paths["small_gt"]),
+                              "--name-a", "a", "--name-b", "b", "--pred-a", str(paths["big_pred"]), "--val-pred-a", str(paths["big_pred"]),
+                              "--pred-b", str(paths["big_pred"]), "--val-pred-b", str(paths["big_pred"]), "--out", str(tmp_dir / "c2.json")])
+
 if __name__ == "__main__":
     unittest.main()

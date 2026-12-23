@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from typing import Iterable, Sequence
 
 from ..boxes import SIZE_BUCKETS
@@ -104,6 +105,73 @@ def threshold_for_fa(records: Sequence[ImageRecord], target_fa_per_frame: float)
             index += 1
         if false_pos / n_images <= target_fa_per_frame:
             best_threshold = score
+        else:
+            break
+    return best_threshold
+
+
+# Several validation sets (a model trained on the union of datasets): each set weighs the same ("macro"), so the
+# threshold is not decided by whichever dataset has the most annotated people. With one set these reduce to the
+# single-set rules above.
+
+def _set_counts(records: Sequence[ImageRecord]) -> tuple[list[float], list[int], list[int], int, int]:
+    """Negated scores in ascending order and the TP/FP counts at or above each score, plus the set's people and frames."""
+    negated, true_pos_counts, false_pos_counts = [], [], []
+    true_pos = false_pos = 0
+    for score, kind in _sorted_detections(records):
+        true_pos += kind == TP
+        false_pos += kind == FP
+        negated.append(-score)
+        true_pos_counts.append(true_pos)
+        false_pos_counts.append(false_pos)
+    return negated, true_pos_counts, false_pos_counts, count_ground_truths(records), len(records)
+
+
+def _counts_at(counts, threshold: float) -> tuple[int, int]:
+    negated, true_pos_counts, false_pos_counts = counts[:3]
+    kept = bisect_right(negated, -threshold)
+    return (true_pos_counts[kept - 1], false_pos_counts[kept - 1]) if kept else (0, 0)
+
+
+def _macro_candidates(record_sets: Sequence[Sequence[ImageRecord]]) -> list[float]:
+    return sorted({score for records in record_sets for score in _candidates(records)}, reverse=True)
+
+
+def macro_f1_at(record_sets: Sequence[Sequence[ImageRecord]], threshold: float) -> float:
+    """Mean over the sets of each set's F1 at the threshold."""
+    return sum(at_threshold(records, threshold)["f1"] for records in record_sets) / len(record_sets)
+
+
+def threshold_max_f1_macro(record_sets: Sequence[Sequence[ImageRecord]]) -> float:
+    """Threshold that maximises the mean of the per-set F1 scores; the highest one on ties."""
+    if len(record_sets) == 1:
+        return threshold_max_f1(record_sets[0])
+    counts = [_set_counts(records) for records in record_sets]
+    if any(set_counts[3] == 0 for set_counts in counts):
+        raise ValueError("every validation set needs at least one person")
+    best_threshold, best_f1 = 1.0, -1.0
+    for threshold in _macro_candidates(record_sets):
+        total = 0.0
+        for set_counts in counts:
+            true_pos, false_pos = _counts_at(set_counts, threshold)
+            if true_pos:
+                recall, precision = true_pos / set_counts[3], true_pos / (true_pos + false_pos)
+                total += 2 * recall * precision / (recall + precision)
+        if total / len(counts) > best_f1:
+            best_threshold, best_f1 = threshold, total / len(counts)
+    return best_threshold
+
+
+def threshold_for_fa_macro(record_sets: Sequence[Sequence[ImageRecord]], target_fa_per_frame: float) -> float:
+    """Lowest threshold whose mean over the sets of false alarms per frame stays within the target."""
+    if len(record_sets) == 1:
+        return threshold_for_fa(record_sets[0], target_fa_per_frame)
+    counts = [_set_counts(records) for records in record_sets]
+    best_threshold = float("inf")
+    for threshold in _macro_candidates(record_sets):
+        mean_fa = sum(_counts_at(set_counts, threshold)[1] / set_counts[4] for set_counts in counts) / len(counts)
+        if mean_fa <= target_fa_per_frame:
+            best_threshold = threshold
         else:
             break
     return best_threshold
