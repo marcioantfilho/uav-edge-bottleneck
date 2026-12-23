@@ -51,6 +51,16 @@ class TestLayerProfile(unittest.TestCase):
         self.assertEqual(result["unassigned_share"], 0.0)
         self.assertAlmostEqual(result["fp32_share"], 0.75)
 
+    def test_input_quantize_has_its_own_group(self):
+        entries = [{"name": "images_QuantizeLinear", "averageMs": 1.0},
+                   {"name": "/backbone/stem/input_quantizer/QuantizeLinear", "averageMs": 2.0}]
+        info = {"Layers": [{"Name": "images_QuantizeLinear", "Outputs": [{"Datatype": "Int8"}],
+                            "Metadata": "[ONNX Layer: images_QuantizeLinear]"}]}
+        result = group_profile(entries, [("backbone", "/backbone/")], info)
+        self.assertAlmostEqual(result["groups"]["input_quantize"]["ms"], 1.0)
+        self.assertAlmostEqual(result["groups"]["backbone"]["ms"], 2.0)
+        self.assertEqual(result["unassigned_share"], 0.0)
+
     def test_unassigned(self):
         result = group_profile([{"name": "mystery", "timeMs": 4.0, "count": 2}], [("backbone", "/backbone/")])
         self.assertEqual(result["unassigned_share"], 1.0)
