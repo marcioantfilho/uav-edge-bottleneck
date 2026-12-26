@@ -212,7 +212,13 @@ def _torchvision(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
     torch.onnx.export(BatchOneWrapper(model), torch.rand(1, 3, input_size, input_size), str(out_path), opset_version=OPSET,
                       input_names=["images"], output_names=["boxes", "labels", "scores"],
                       dynamic_axes={"boxes": {0: "n"}, "labels": {0: "n"}, "scores": {0: "n"}}, dynamo=False)
-    inline_static_ifs(out_path, input_size)
+    try:
+        inline_static_ifs(out_path, input_size)
+    except (SystemExit, Exception) as error:
+        if model_config.get("jetson", True):
+            raise
+        # accuracy-only model: ONNX Runtime runs the If nodes as they are, so the FP32 graph stays unchanged
+        out_path.with_suffix(".inlined_ifs.json").write_text(json.dumps({"inlined": [], "skipped": str(error)}, indent=2))
     return out_path
 
 

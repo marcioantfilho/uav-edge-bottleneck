@@ -210,21 +210,23 @@ def env_versions() -> dict:
     return versions
 
 
+CHECKPOINT_SUFFIXES = (".pt", ".pth", ".ckpt")  # .ckpt: the periodic and last checkpoints of RF-DETR (PyTorch Lightning)
+
+
 def prune_checkpoints(train_dir: Path, keep: Path | None) -> int:
-    """Deletes every .pt/.pth file under train_dir except keep; returns the bytes freed."""
+    """Deletes every checkpoint (.pt, .pth, .ckpt) under train_dir except keep; returns the bytes freed."""
     if not train_dir.is_dir():
         return 0
     keep_resolved = keep.resolve() if keep else None
     freed = 0
     for path in sorted(train_dir.rglob("*")):
-        if path.suffix in (".pt", ".pth") and path.is_file() and not path.is_symlink() and path.resolve() != keep_resolved:
+        if path.suffix in CHECKPOINT_SUFFIXES and path.is_file() and not path.is_symlink() and path.resolve() != keep_resolved:
             freed += path.stat().st_size
             path.unlink()
     return freed
 
 
 def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
-    from ..export.export_onnx import export
     model_config = models_config["models"][job["model"]]
     tile = config["tile"]
     set_dir = expand(config["sets_root"]) / f"t{tile}" / job["set"]
@@ -243,22 +245,27 @@ def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     (run_dir / "job.json").write_text(json.dumps(record, indent=2))
     best = FRAMEWORKS[model_config["framework"]](job, model_config, config, set_dir, run_dir, smoke)
     record["train_h"] = round((time.time() - time_start) / 3600, 3)
+    return finalize(record, model_config, config, run_dir, best)
+
+
+def finalize(record: dict, model_config: dict, config: dict, run_dir: Path, best: Path) -> dict:
+    """Export after training: FP32 ONNX, FP16 ONNX, FP16 with the preprocessing folded, then DONE and runs.csv.
+
+    For models that do not run on the Jetson (jetson: false), only the FP32 ONNX is required: a failure of the
+    FP16 steps is recorded in DONE and the job still completes.
+    """
+    from ..export.export_onnx import export
     record["best"] = str(best)
-    onnx_path = export(job["model"], model_config, best, run_dir / "model.onnx")
+    onnx_path = export(record["model"], model_config, best, run_dir / "model.onnx")
     record["onnx"] = str(onnx_path)
     record["onnx_sha256"] = hashlib.sha256(onnx_path.read_bytes()).hexdigest()
-    from ..export.to_fp16 import convert
-    fp16_path = run_dir / "model_fp16.onnx"
-    record["onnx_fp16_precision"] = convert(onnx_path, fp16_path)["result"]
-    record["onnx_fp16"] = str(fp16_path)
-    import onnx
-    from ..export.fold_preprocess import fold
-    folded_path = run_dir / "model_fp16_u8.onnx"
-    onnx.save(fold(onnx.load(str(fp16_path)), model_config.get("normalize", "unit")), str(folded_path))
-    from ..export.sidecars import copy_layer_groups
-    copy_layer_groups(onnx_path, fp16_path)
-    copy_layer_groups(onnx_path, folded_path)
-    record["onnx_fp16_u8"] = str(folded_path)
+    try:
+        record.update(edge_variants(onnx_path, model_config, run_dir))
+    except (SystemExit, Exception) as error:
+        if model_config.get("jetson", True):
+            raise
+        record["onnx_fp16_error"] = f"{type(error).__name__}: {error}"
+        print(f"accuracy-only model: FP16 variants skipped ({record['onnx_fp16_error']})", flush=True)
     if config.get("keep_only_best_checkpoint", True):
         record["pruned_checkpoints_gb"] = round(prune_checkpoints(run_dir / "train", best) / 1e9, 2)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -273,6 +280,53 @@ def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     return record
 
 
+def edge_variants(onnx_path: Path, model_config: dict, run_dir: Path) -> dict:
+    """FP16 ONNX and FP16 with the input preprocessing folded (the Jetson engines are built from these)."""
+    import onnx
+    from ..export.fold_preprocess import fold
+    from ..export.sidecars import copy_layer_groups
+    from ..export.to_fp16 import convert
+    record = {}
+    fp16_path = run_dir / "model_fp16.onnx"
+    record["onnx_fp16_precision"] = convert(onnx_path, fp16_path)["result"]
+    record["onnx_fp16"] = str(fp16_path)
+    folded_path = run_dir / "model_fp16_u8.onnx"
+    onnx.save(fold(onnx.load(str(fp16_path)), model_config.get("normalize", "unit")), str(folded_path))
+    copy_layer_groups(onnx_path, fp16_path)
+    copy_layer_groups(onnx_path, folded_path)
+    record["onnx_fp16_u8"] = str(folded_path)
+    return record
+
+
+def finish_job(job_id: str, config: dict, models_config: dict, best: Path) -> dict:
+    """Completes a run whose training ended but whose export failed, without training again.
+
+    Outputs of the failed export are moved to failed_export/; the training record (commit, start) is kept and the
+    commit that did the export is added as finish_git_commit.
+    """
+    run_dir = expand(config["runs_root"]) / job_id
+    if (run_dir / "DONE").exists():
+        raise SystemExit(f"STOP: {job_id} is already done")
+    if not (run_dir / "job.json").exists() or not best.is_file():
+        raise SystemExit(f"STOP: {job_id} has no job.json or no checkpoint {best}")
+    record = json.loads((run_dir / "job.json").read_text())
+    model_config = models_config["models"][record["model"]]
+    train_files = [path for path in (run_dir / "train").rglob("*") if path.is_file()]
+    train_end = max(path.stat().st_mtime for path in train_files)
+    from datetime import datetime
+    start = datetime.strptime(record["start"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    record["train_h"] = round((train_end - start) / 3600, 3)
+    failed = run_dir / "failed_export"
+    for path in sorted(run_dir.iterdir()):
+        if path.is_file() and path.name != "job.json":
+            failed.mkdir(exist_ok=True)
+            shutil.move(str(path), failed / path.name)
+    state = git_state()
+    record.update(finished_by="run.py --finish (export after a failed export)", finish_git_commit=state["git_commit"],
+                  finish_git_dirty=state["git_dirty"])
+    return finalize(record, model_config, config, run_dir, best)
+
+
 def main() -> int:
     import yaml
     parser = argparse.ArgumentParser()
@@ -282,6 +336,8 @@ def main() -> int:
     parser.add_argument("--only", nargs="*", help="job ids set/model/sSEED")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="1 epoch on a small fraction: checks the whole path")
+    parser.add_argument("--finish", metavar="JOB_ID", help="export a run whose training ended but whose export failed")
+    parser.add_argument("--best", type=Path, help="with --finish: the best checkpoint of that run")
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_text())
     models_config = yaml.safe_load(args.models.read_text())
@@ -300,6 +356,12 @@ def main() -> int:
         return 0
     if not git_state()["git_commit"] or (git_state()["git_dirty"] and not args.smoke):
         raise SystemExit("STOP: commit the repository first (training runs record the commit)")
+    if args.finish:
+        if not args.best:
+            raise SystemExit("STOP: --finish needs --best")
+        record = finish_job(args.finish, config, models_config, args.best)
+        print(json.dumps({key: record.get(key) for key in ("id", "train_h", "onnx", "onnx_fp16_error")}), flush=True)
+        return 0
     for job in job_list:
         print(f"=== {job['id']} (tier {job['tier']})", flush=True)
         record = run_job(job, config, models_config, args.smoke)

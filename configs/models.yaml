@@ -102,6 +102,7 @@ models:
   frcnn_r50:
     family: two-stage
     framework: torchvision
+    jetson: false   # accuracy reference only (no E1-J/E2-J): FP32 ONNX for ONNX Runtime; If inlining and FP16 are best-effort
     input_size: 640
     layout: tv_post
     person_class: 1
