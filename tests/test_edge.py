@@ -2,7 +2,7 @@ import unittest
 
 import helpers
 from sarbench.edge import telemetry
-from sarbench.edge.bench import make_plan, summarise
+from sarbench.edge.bench import make_plan, provenance, summarise
 
 
 class TestTelemetry(unittest.TestCase):
@@ -56,6 +56,21 @@ class TestBenchPlan(unittest.TestCase):
         self.assertAlmostEqual(summary["fps_pipelined_bound"], 20.0)
         self.assertAlmostEqual(summary["fps_sequential"], 10.0)
 
+
+
+class TestProvenance(unittest.TestCase):
+
+    def test_commit_and_engine_hash(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = Path(tmp) / "x.engine"
+            engine.write_bytes(b"engine bytes")
+            record = provenance(str(engine))
+        self.assertEqual(record["engine_sha256"], hashlib.sha256(b"engine bytes").hexdigest())
+        self.assertEqual(len(record["git_commit"] or "0" * 40), 40)
+        self.assertIn(record["git_dirty"], (True, False, None))
 
 
 class TestBatchAxis(unittest.TestCase):

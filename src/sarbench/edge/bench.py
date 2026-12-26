@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
 import random
 import statistics
+import subprocess
 import sys
 import threading
 import time
@@ -73,6 +75,28 @@ def load_frames(config: dict, limit: int | None) -> dict[str, list[tuple[str, by
     return sets
 
 
+REPO = Path(__file__).resolve().parents[3]
+_ENGINE_SHA256: dict[str, str] = {}
+
+
+def provenance(engine: str) -> dict:
+    """Commit and state of the repository, and the sha256 of the engine (hashed once per engine).
+
+    The bench runs under sudo in a repository owned by the user, so git is told to trust it (safe.directory).
+    """
+    def git(*git_args):
+        try:
+            return subprocess.check_output(["git", "-c", f"safe.directory={REPO}", "-C", str(REPO), *git_args], text=True,
+                                           stderr=subprocess.DEVNULL).strip()
+        except Exception:
+            return None
+    if engine not in _ENGINE_SHA256:
+        _ENGINE_SHA256[engine] = hashlib.sha256(Path(engine).read_bytes()).hexdigest()
+    commit = git("rev-parse", "HEAD")
+    return {"git_commit": commit, "git_dirty": bool(git("status", "--porcelain")) if commit else None,
+            "engine_sha256": _ENGINE_SHA256[engine]}
+
+
 def run_one(item: dict, config: dict, models_config: dict, framesets: dict, out_dir: Path, dry_run: bool = False) -> dict:
     from ..infer.pipeline import ModelSpec, Pipeline, Strategy
     from .trt_runner import TrtRunner
@@ -120,7 +144,7 @@ def run_one(item: dict, config: dict, models_config: dict, framesets: dict, out_
             "energy_vdd_in_j": energy, "energy_per_frame_j": energy / len(rows) if energy and rows else None,
             "mean_power_vdd_in_w": (energy / wall_s) if energy else None,
             "peak_ram_mb": max((sample.get("ram_used_mb", 0) for sample in samples), default=None),
-            "stats": summarise(rows), "env": board.environment() if not dry_run else {}}
+            "stats": summarise(rows), "env": board.environment() if not dry_run else {}, **provenance(item["engine"])}
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / f"{run_id}.csv", "w", newline="") as handle:
         keys = sorted({column for row in rows for column in row},
