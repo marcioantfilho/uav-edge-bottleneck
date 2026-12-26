@@ -197,6 +197,22 @@ class TestMacroThresholds(unittest.TestCase):
                       if sum(metrics.at_threshold(records, threshold)["fa_per_frame"] for records in sets) / len(sets) <= target]
             self.assertEqual(metrics.threshold_for_fa_macro(sets, target), min(within) if within else float("inf"))
 
+    def test_operating_threshold_cli(self):
+        from sarbench.eval import operating
+        big_truth, big_pred = _one_person_frames(1, 20, [("hit", 0.9), ("miss", 0.5)], "b")
+        small_truth, small_pred = _one_person_frames(100, 2, [("hit", 0.4)], "s")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_dir = Path(tmp_dir)
+            paths = {}
+            for name, payload in {"big_gt": big_truth, "big_pred": big_pred, "small_gt": small_truth, "small_pred": small_pred}.items():
+                paths[name] = tmp_dir / f"{name}.json"
+                paths[name].write_text(json.dumps(payload))
+            self.assertEqual(operating.main(["--val-gt", str(paths["big_gt"]), str(paths["small_gt"]), "--val-pred",
+                                             str(paths["big_pred"]), str(paths["small_pred"]), "--out", str(tmp_dir / "t.json")]), 0)
+            result = json.loads((tmp_dir / "t.json").read_text())
+            self.assertEqual(result["threshold"], 0.4)
+            self.assertAlmostEqual(result["val"]["macro"]["f1"], (2 / 3 + 1.0) / 2)
+
     def test_evaluate_and_compare_with_two_validation_sets(self):
         from sarbench.eval import compare
         big_truth, big_pred = _one_person_frames(1, 20, [("hit", 0.9), ("miss", 0.5)], "b")
