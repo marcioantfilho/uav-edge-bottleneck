@@ -21,9 +21,29 @@ class TestTelemetry(unittest.TestCase):
         self.assertAlmostEqual(sample["cpu_util_mean_pct"], 56 / 6)
         self.assertEqual(sample["ts"], "12-21-2026 10:00:00")
 
-    def test_energy(self):
-        samples = [{"power_vdd_in_mw": 5000}] * 10
-        self.assertAlmostEqual(telemetry.energy_j(samples, 0.1), 5.0)
+    def test_energy_uses_wall_time_not_sample_count(self):
+        samples = [{"power_vdd_in_mw": 5000}] * 9
+        self.assertAlmostEqual(telemetry.energy_j(samples, 1.0), 5.0)
+
+    def test_recompute_energy(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from sarbench.edge.bench import recompute_energy
+        with tempfile.TemporaryDirectory() as folder:
+            out_dir = Path(folder)
+            (out_dir / "run_tegrastats.log").write_text((self.LINE + "\n") * 9)
+            (out_dir / "run.json").write_text(json.dumps({"wall_s": 1.0, "frames": 2, "energy_vdd_in_j": 6.0}))
+            (out_dir / "idle_MAXN.log").write_text((self.LINE + "\n") * 9)
+            (out_dir / "idle_MAXN.json").write_text(json.dumps({"seconds": 1, "mean_power_vdd_in_w": 6.0}))
+            self.assertEqual(recompute_energy(out_dir), 2)
+            run = json.loads((out_dir / "run.json").read_text())
+            self.assertAlmostEqual(run["energy_vdd_in_j"], 7.432)
+            self.assertAlmostEqual(run["energy_per_frame_j"], 3.716)
+            self.assertEqual(run["energy_vdd_in_j_nominal_interval"], 6.0)
+            idle = json.loads((out_dir / "idle_MAXN.json").read_text())
+            self.assertAlmostEqual(idle["mean_power_vdd_in_w"], 7.432)
+            self.assertEqual(recompute_energy(out_dir), 0)
 
 
 class TestBenchPlan(unittest.TestCase):

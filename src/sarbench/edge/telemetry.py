@@ -40,11 +40,15 @@ def parse_line(line: str) -> dict:
     return sample
 
 
-def energy_j(samples: list[dict], interval_s: float, rail: str = "power_vdd_in_mw") -> float | None:
+def energy_j(samples: list[dict], duration_s: float, rail: str = "power_vdd_in_mw") -> float | None:
     values = [sample[rail] for sample in samples if rail in sample]
     if not values:
         return None
-    return sum(values) / 1000.0 * interval_s
+    return sum(values) / len(values) / 1000.0 * duration_s
+
+
+def read_log(path: Path) -> list[dict]:
+    return [parse_line(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
 class Logger:
@@ -73,4 +77,4 @@ class Logger:
         self.t_stop = time.time()
         if self.path is None or not self.path.exists():
             return []
-        return [parse_line(line) for line in self.path.read_text().splitlines() if line.strip()]
+        return read_log(self.path)

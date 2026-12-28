@@ -138,8 +138,9 @@ def run_one(item: dict, config: dict, models_config: dict, framesets: dict, out_
         reasons.append(f"did not cool to {config['cool_to']} C")
     if slow_samples:
         reasons.append(f"{len(slow_samples)} samples with GPU clock < 97% of {reference_hz} Hz")
-    energy = energy_j(samples, config["tegrastats_ms"] / 1000.0)
+    energy = energy_j(samples, wall_s)
     summary = {"run_id": run_id, **item, "frames": len(rows), "wall_s": round(wall_s, 2), "valid": not reasons,
+            "energy_method": "mean_power_times_wall_time",
             "reasons": reasons, "cool": cooling, "gpu_clock_ref": locked_clock,
             "energy_vdd_in_j": energy, "energy_per_frame_j": energy / len(rows) if energy and rows else None,
             "mean_power_vdd_in_w": (energy / wall_s) if energy else None,
@@ -164,10 +165,40 @@ def idle_power(mode: str, seconds: int, out_dir: Path, interval_ms: int) -> dict
     tegra_logger.start(path)
     time.sleep(seconds)
     samples = tegra_logger.stop()
-    energy = energy_j(samples, interval_ms / 1000.0)
-    result = {"mode": mode, "seconds": seconds, "mean_power_vdd_in_w": energy / seconds if energy else None, "log": str(path)}
+    energy = energy_j(samples, seconds)
+    result = {"mode": mode, "seconds": seconds, "mean_power_vdd_in_w": energy / seconds if energy else None, "log": str(path),
+              "energy_method": "mean_power_times_wall_time"}
     path.with_suffix(".json").write_text(json.dumps(result, indent=2))
     return result
+
+
+def recompute_energy(out_dir: Path) -> int:
+    from .telemetry import read_log
+    updated = 0
+    for summary_path in sorted(out_dir.glob("*.json")):
+        summary = json.loads(summary_path.read_text())
+        if "energy_method" in summary:
+            continue
+        if summary_path.stem.startswith("idle_"):
+            energy = energy_j(read_log(summary_path.with_suffix(".log")), summary["seconds"])
+            summary["mean_power_vdd_in_w_nominal_interval"] = summary["mean_power_vdd_in_w"]
+            summary["mean_power_vdd_in_w"] = energy / summary["seconds"] if energy else None
+            summary["energy_method"] = "mean_power_times_wall_time"
+            summary_path.write_text(json.dumps(summary, indent=2))
+            updated += 1
+            continue
+        log_path = summary_path.with_name(summary_path.stem + "_tegrastats.log")
+        if not log_path.exists():
+            continue
+        energy = energy_j(read_log(log_path), summary["wall_s"])
+        summary["energy_vdd_in_j_nominal_interval"] = summary["energy_vdd_in_j"]
+        summary["energy_vdd_in_j"] = energy
+        summary["energy_per_frame_j"] = energy / summary["frames"] if energy and summary["frames"] else None
+        summary["mean_power_vdd_in_w"] = energy / summary["wall_s"] if energy else None
+        summary["energy_method"] = "mean_power_times_wall_time"
+        summary_path.write_text(json.dumps(summary, indent=2, default=str))
+        updated += 1
+    return updated
 
 
 def repeats_for(config: dict, mode: str) -> int:
@@ -230,8 +261,12 @@ def main() -> int:
     parser.add_argument("--only", nargs="*", help="run ids (or substrings) to run")
     parser.add_argument("--limit-frames", type=int)
     parser.add_argument("--dry", action="store_true", help="no power mode / tegrastats (functional test)")
+    parser.add_argument("--recompute-energy", action="store_true", help="recompute energy of saved runs from their tegrastats logs")
     args = parser.parse_args()
     config = yaml.safe_load(args.plan.read_text())
+    if args.recompute_energy:
+        print(f"{recompute_energy(Path(config['out_dir']))} runs updated")
+        return 0
     models_config = yaml.safe_load(args.models.read_text())
     plan = make_plan(config)
     if args.list:
