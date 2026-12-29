@@ -39,6 +39,17 @@ def onnx_inputs(onnx_path: Path) -> dict[str, list]:
     return inputs
 
 
+def spatial_size(dims: list) -> int | None:
+    """Height of an NCHW or NHWC image input when it is fixed in the graph, else None."""
+    height = dims[1] if dims[-1] == 3 else dims[2]
+    return height if isinstance(height, int) and height > 0 else None
+
+
+def input_size_of(inputs: dict, spec: dict) -> int:
+    image_dims = next(dims for dims in inputs.values() if len(dims) == 4)
+    return spatial_size(image_dims) or spec["input_size"]
+
+
 def image_shape(dims: list, batch: int, input_size: int) -> str:
     if dims[-1] == 3:
         return f"{batch}x{input_size}x{input_size}x3"
@@ -78,7 +89,8 @@ def build(args, spec: dict) -> dict:
            f"--memPoolSize=workspace:{args.workspace_mib}M", f"--builderOptimizationLevel={args.opt_level}",
            f"--timingCacheFile={out_dir / 'timing.cache'}", f"--exportLayerInfo={out_dir / (stem + '_layers.json')}",
            "--profilingVerbosity=detailed"]
-    command += shape_args(inputs, spec["input_size"], args.max_batch, spec.get("orig_size_input"))
+    input_size = input_size_of(inputs, spec)
+    command += shape_args(inputs, input_size, args.max_batch, spec.get("orig_size_input"))
     from ..export.to_fp16 import classify, precision_summary
     onnx_precision = precision_summary(args.onnx)
     if classify(onnx_precision) != args.precision:
@@ -96,6 +108,7 @@ def build(args, spec: dict) -> dict:
     record = {"engine": str(engine.resolve()), "engine_sha256": sha256(engine), "onnx": str(args.onnx.resolve()),
            "onnx_sha256": sha256(args.onnx), "precision": args.precision, "max_batch": args.max_batch,
            "build_s": round(time.time() - time_start, 1), "cmd": command, "inputs": inputs, "model": args.model,
+           "input_size": input_size,
            "onnx_precision": onnx_precision}
     (out_dir / f"{stem}.json").write_text(json.dumps(record, indent=2))
     return record
@@ -143,7 +156,7 @@ def main() -> int:
     if args.profile:
         meta = json.loads(args.profile.with_suffix(".json").read_text())
         spec = models_config[meta["model"]]
-        result = profile(args.profile, args.batch, spec["input_size"], meta["inputs"], spec.get("orig_size_input"), args.iters,
+        result = profile(args.profile, args.batch, meta.get("input_size", spec["input_size"]), meta["inputs"], spec.get("orig_size_input"), args.iters,
                       args.profile.with_name(args.profile.stem + f"_profile_b{args.batch}.json"))
     else:
         if not (args.model and args.onnx):

@@ -93,7 +93,7 @@ def load_rules(meta: dict, model_config: dict) -> list[tuple[str, str]]:
 
 
 def profile_layers(engine: Path, meta: dict, model_config: dict, batch: int, iterations: int) -> dict:
-    shapes = shapes_spec(meta["inputs"], batch, model_config["input_size"], model_config.get("orig_size_input"))
+    shapes = shapes_spec(meta["inputs"], batch, meta.get("input_size", model_config["input_size"]), model_config.get("orig_size_input"))
     stem = engine.with_name(f"{engine.stem}_layers_b{batch}")
     profile_path, info_path = stem.with_suffix(".profile.json"), stem.with_suffix(".info.json")
     if stem.with_suffix(".json").exists():

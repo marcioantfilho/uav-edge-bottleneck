@@ -78,11 +78,11 @@ def write_dfine(coco: dict, out_dir: Path, split: str) -> None:
     write_json(relabelled, out_dir / f"{split}.json", overwrite=True)
 
 
-def build(config: dict, set_name: str) -> Path:
+def build(config: dict, set_name: str, tile: int | None = None) -> Path:
     sources = config["training_sets"][set_name]
-    tile_config = config["training_tiles"]
-    tiles_root = expand(config["tiles_root"]) / f"t{tile_config['tile']}"
-    out_dir = expand(config["sets_root"]) / f"t{tile_config['tile']}" / set_name
+    tile = tile or config["training_tiles"]["tile"]
+    tiles_root = expand(config["tiles_root"]) / f"t{tile}"
+    out_dir = expand(config["sets_root"]) / f"t{tile}" / set_name
     for split in ("train", "val"):
         coco = merge(sources, tiles_root, split)
         write_json(coco, out_dir / "coco" / f"{split}.json", overwrite=True)
@@ -104,10 +104,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path("configs/datasets.yaml"))
     parser.add_argument("--set", nargs="+", required=True, help="names under training_sets in the config")
+    parser.add_argument("--tile", type=int, help="tile side other than the configured one")
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_text())
     for set_name in args.set:
-        build(config, set_name)
+        build(config, set_name, args.tile)
     return 0
 
 

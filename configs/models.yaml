@@ -83,6 +83,31 @@ models:
       neck_encoder: "projector"
       backbone: "/backbone/"
       head_decoder: "/transformer/|class_embed|bbox_embed|enc_out|refpoint|query_feat"
+  yolo11s_t1280:
+    family: yolo-cnn
+    framework: ultralytics
+    weights: yolo11s.pt
+    input_size: 1280
+    tile: 1280
+    layout: yolo_raw
+    max_batch: 4
+    train: {batch: 4}
+  rfdetr_s_t1280:
+    family: detr-dinov2
+    framework: rfdetr
+    class: RFDETRSmall
+    input_size: 1280
+    tile: 1280
+    layout: detr_norm
+    normalize: imagenet
+    person_class: 0
+    nc_logits: true
+    max_batch: 4
+    train: {epochs: 50, batch_size: 2, grad_accum_steps: 8, lr: 0.0001}
+    layer_groups:
+      neck_encoder: "projector"
+      backbone: "/backbone/"
+      head_decoder: "/transformer/|class_embed|bbox_embed|enc_out|refpoint|query_feat"
   deimv2_s:
     excluded: "not in the study: the DEIMv2 License is not OSI-approved (non-commercial only); kept for future work"
     family: detr-dinov3

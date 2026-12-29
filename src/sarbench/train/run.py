@@ -228,7 +228,7 @@ def prune_checkpoints(train_dir: Path, keep: Path | None) -> int:
 
 def run_job(job: dict, config: dict, models_config: dict, smoke: bool) -> dict:
     model_config = models_config["models"][job["model"]]
-    tile = config["tile"]
+    tile = model_config.get("tile", config["tile"])
     set_dir = expand(config["sets_root"]) / f"t{tile}" / job["set"]
     run_dir = expand(config["runs_root"]) / ("smoke" if smoke else "") / job["id"]
     if (run_dir / "DONE").exists():

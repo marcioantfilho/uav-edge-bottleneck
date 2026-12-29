@@ -85,21 +85,39 @@ def write_tiles(chosen: list, source_root: Path, out_dir: Path, quality: int, da
     return coco
 
 
+def override_tile(tile_config: dict, tile: int | None, overlap: int | None) -> dict:
+    if tile is None:
+        return tile_config
+    if overlap is None:
+        raise SystemExit("STOP: --tile needs --overlap")
+    return {**tile_config, "tile": tile, "overlap": overlap}
+
+
+def scaled_cap(positive_cap: int | None, base_tile: int, tile: int) -> int | None:
+    """Cap on positive tiles for another tile side, keeping the same image area as the configured cap."""
+    if positive_cap is None:
+        return None
+    return round(positive_cap * (base_tile / tile) ** 2)
+
+
 def main() -> int:
     import yaml
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path("configs/datasets.yaml"))
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--split", nargs="+", default=["train", "val"])
+    parser.add_argument("--tile", type=int, help="tile side other than the configured one")
+    parser.add_argument("--overlap", type=int, help="with --tile: overlap in pixels")
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_text())
-    tile_config = config["training_tiles"]
+    tile_config = override_tile(config["training_tiles"], args.tile, args.overlap)
     dataset_config = config["datasets"][args.dataset]
     source_root = expand(dataset_config["root"])
     for split in args.split:
         coco = json.loads((expand(config["derived_root"]) / args.dataset / f"{split}.json").read_text())
         plans = plan_tiles(coco, tile_config["tile"], tile_config["overlap"], tile_config["min_visible"])
-        positive_cap = dataset_config.get("max_positive_tiles", {}).get(split)
+        positive_cap = scaled_cap(dataset_config.get("max_positive_tiles", {}).get(split), config["training_tiles"]["tile"],
+                                  tile_config["tile"])
         chosen, stats = select(plans, tile_config["empty_ratio"], positive_cap, config["split_seed"])
         out_dir = expand(config["tiles_root"]) / f"t{tile_config['tile']}" / args.dataset / split
         if (out_dir / "tiles.json").exists():

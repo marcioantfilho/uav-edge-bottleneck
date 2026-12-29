@@ -45,6 +45,7 @@ def main(argv=None) -> int:
     else:
         from ..edge.trt_runner import TrtRunner
         runner, model_file = TrtRunner(str(args.engine)), args.engine
+        spec.input_size = runner.input_size
     strategy = Strategy.parse(args.strategy)
     pipeline = Pipeline(spec, runner, strategy, min_score=args.conf, nms_iou=post_config["nms_iou"], merge_iou=post_config["merge_iou"],
                     merge_metric=post_config["merge_metric"], max_det_tile=post_config["max_det_tile"],

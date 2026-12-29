@@ -37,6 +37,11 @@ class TrtRunner:
         self.device_buffers: dict[str, tuple[int, int]] = {}
         self.image_input = next(tensor for tensor in self.inputs if len(self.engine.get_tensor_shape(tensor)) == 4)
         self.max_batch = self._max_batch()
+        self.input_size = self._input_size()
+
+    def _input_size(self) -> int:
+        shape = self.engine.get_tensor_shape(self.image_input)
+        return int(shape[1] if shape[-1] == 3 else shape[2])
 
     def _max_batch(self) -> int:
         shape = self.engine.get_tensor_shape(self.image_input)

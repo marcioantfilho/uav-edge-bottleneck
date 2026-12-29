@@ -110,7 +110,7 @@ def run_one(item: dict, config: dict, models_config: dict, framesets: dict, out_
         board.set_mode(item["power_mode"])
         board.lock_clocks()
     runner = TrtRunner(item["engine"])
-    spec.max_batch = runner.max_batch
+    spec.max_batch, spec.input_size = runner.max_batch, runner.input_size
     pipeline = Pipeline(spec, runner, Strategy.parse(item["strategy"]), min_score=min_score_for(item, config), nms_iou=post_config["nms_iou"],
                     merge_iou=post_config["merge_iou"], merge_metric=post_config["merge_metric"], max_det_tile=post_config["max_det_tile"],
                     max_det=post_config["max_det"], batch=item["batch"], decoder=item.get("decoder", "cpu"))
@@ -206,6 +206,12 @@ def repeats_for(config: dict, mode: str) -> int:
     return repeats.get(mode, 1) if isinstance(repeats, dict) else repeats
 
 
+def operating_score(engine: dict, frameset: str) -> float | None:
+    """The engine's threshold for this frameset: its own for a rescaled frameset when given, else the engine's."""
+    by_frameset = engine.get("operating_min_score_by_frameset") or {}
+    return by_frameset.get(frameset, engine.get("operating_min_score"))
+
+
 def make_plan(config: dict) -> list[dict]:
     engines = {engine["tag"]: engine for engine in config["engines"] or []}
     items = []
@@ -236,7 +242,7 @@ def make_plan(config: dict) -> list[dict]:
                                                       "precision": engine["precision"], "frameset": frameset,
                                                       "strategy": strategy, "batch": batch, "decoder": decoder,
                                                       "score_mode": score_mode,
-                                                      "operating_min_score": engine.get("operating_min_score")})
+                                                      "operating_min_score": operating_score(engine, frameset)})
             random.Random(f"{config['seed']}-{mode}-{repeat}").shuffle(block)
             items += block
     return items

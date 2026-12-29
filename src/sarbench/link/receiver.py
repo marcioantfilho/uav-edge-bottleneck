@@ -152,7 +152,7 @@ def main() -> int:
     models_config = yaml.safe_load(args.models.read_text())
     spec = ModelSpec.from_config(args.model, models_config["models"][args.model])
     runner = TrtRunner(str(args.engine))
-    spec.max_batch = runner.max_batch
+    spec.max_batch, spec.input_size = runner.max_batch, runner.input_size
     post_config = models_config["postprocess"]
     pipeline = Pipeline(spec, runner, Strategy.parse(args.strategy), min_score=args.conf, nms_iou=post_config["nms_iou"],
                     merge_iou=post_config["merge_iou"], merge_metric=post_config["merge_metric"], max_det_tile=post_config["max_det_tile"],

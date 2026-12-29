@@ -172,9 +172,24 @@ def _rfdetr(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
     return out_path
 
 
+def dfine_size_config(config_path: Path, input_size: int, out_dir: Path) -> Path:
+    """A D-FINE/DEIM config that includes the training config and only changes eval_spatial_size.
+
+    The encoder's positional embedding and the decoder's anchors are precomputed for eval_spatial_size, so an
+    export at another input size must change it rather than only the traced input.
+    """
+    import yaml
+    size_config = out_dir / f"dfine_config_{input_size}.yml"
+    size_config.write_text(yaml.safe_dump({"__include__": [str(config_path.resolve())],
+                                           "eval_spatial_size": [input_size, input_size]}))
+    return size_config
+
+
 def _dfine(model_config: dict, checkpoint: Path, out_path: Path) -> Path:
     repo = expand(model_config["repo_dir"])
     config_path = checkpoint.parent.parent / "dfine_config.yml"
+    if model_config.get("trained_input_size", model_config["input_size"]) != model_config["input_size"]:
+        config_path = dfine_size_config(config_path, model_config["input_size"], out_path.parent)
     command = [sys.executable, "tools/deployment/export_onnx.py", "-c", str(config_path), "-r", str(checkpoint), "--check"]
     completed = subprocess.run(command, cwd=repo, capture_output=True, text=True)
     (out_path.parent / "export.log").write_text(" ".join(command) + "\n" + completed.stdout + completed.stderr)
@@ -245,9 +260,20 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--ckpt", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--input-size", type=int, help="export at another input size than the one trained")
+    parser.add_argument("--max-batch", type=int, help="override the configured max_batch")
+    parser.add_argument("--edge-variants", action="store_true", help="also write the FP16 and FP16-uint8 ONNX")
     args = parser.parse_args()
-    model_config = yaml.safe_load(args.models.read_text())["models"][args.model]
-    print(export(args.model, model_config, args.ckpt, args.out))
+    model_config = dict(yaml.safe_load(args.models.read_text())["models"][args.model])
+    if args.input_size:
+        model_config.update(trained_input_size=model_config["input_size"], input_size=args.input_size)
+    if args.max_batch:
+        model_config["max_batch"] = args.max_batch
+    onnx_path = export(args.model, model_config, args.ckpt, args.out)
+    print(onnx_path)
+    if args.edge_variants:
+        from ..train.run import edge_variants
+        print(json.dumps(edge_variants(onnx_path, model_config, args.out.parent)))
     return 0
 
 
