@@ -2,7 +2,18 @@ diff --git a/tools/deployment/export_onnx.py b/tools/deployment/export_onnx.py
 index 58a12cd..c0f9596 100644
 --- a/tools/deployment/export_onnx.py
 +++ b/tools/deployment/export_onnx.py
-@@ -55,7 +55,8 @@ def main(
+@@ -34,6 +34,10 @@ def main(
+             state = checkpoint["model"]
+
+         # NOTE load train mode state -> convert to deploy mode
++        model_state = cfg.model.state_dict()
++        for key in ("decoder.anchors", "decoder.valid_mask"):
++            if key in state and state[key].shape != model_state[key].shape:
++                state[key] = model_state[key]
+         cfg.model.load_state_dict(state)
+
+     else:
+@@ -55,7 +59,8 @@ def main(
 
      model = Model()
 
@@ -13,7 +24,7 @@ index 58a12cd..c0f9596 100644
 +    size = torch.tensor([img_size])
      _ = model(data, size)
 
-@@ -76,6 +77,7 @@ def main(
+@@ -76,6 +81,7 @@ def main(
          output_names=["labels", "boxes", "scores"],
          dynamic_axes=dynamic_axes,
          opset_version=16,
